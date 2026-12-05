@@ -1,0 +1,8 @@
+ProbeLink e um plugin de monitoramento de gateways/WAN e failover para
+OPNsense, escrito como daemon Python assincrono (asyncio). Substitui o
+dpinger nativo com verificacao por multiplos metodos (ICMP, TCP Connect,
+HTTP/HTTPS, DNS Query) configuravel por alvo, suavizacao de jitter (EWMA),
+debounce de failover por contagem de falhas, historico em SQLite (WAL) com
+graficos na WebGUI, e integracao nativa com o log do sistema.
+
+WWW: https://github.com/mateus0032/opnsense-probelink

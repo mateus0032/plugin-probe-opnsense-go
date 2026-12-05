@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model>
+  <mount>//OPNsense/ProbeLink</mount>
+  <description>ProbeLink monitoring configuration (Default Link + Gateway Groups)</description>
+  <version>1.0.0</version>
+  <items>
+    <general>
+      <!-- Configuração do "Default Link" (rota padrão gerenciada pelo
+           ProbeLink), equivalente ao antigo registro único de
+           def_config/def_probes no SQLite. -->
+      <enabled type="BooleanField">
+        <default>0</default>
+      </enabled>
+      <monitor_name type="TextField">
+        <Required>N</Required>
+      </monitor_name>
+      <strategy type="OptionField">
+        <OptionValues>
+          <loss_only>Loss Only</loss_only>
+          <latency_only>Latency Only</latency_only>
+          <loss_then_latency>Loss then Latency</loss_then_latency>
+        </OptionValues>
+        <default>loss_then_latency</default>
+        <Required>Y</Required>
+      </strategy>
+      <loss_threshold type="TextField">
+        <default>3.0</default>
+        <Required>Y</Required>
+      </loss_threshold>
+      <lat_threshold type="TextField">
+        <default>50.0</default>
+        <Required>Y</Required>
+      </lat_threshold>
+      <check_interval type="IntegerField">
+        <default>1</default>
+        <Required>Y</Required>
+      </check_interval>
+      <fail_count type="IntegerField">
+        <default>3</default>
+        <Required>Y</Required>
+      </fail_count>
+      <recover_count type="IntegerField">
+        <default>5</default>
+        <Required>Y</Required>
+      </recover_count>
+      <!-- targets/gateways: listas de tamanho variável guardadas como JSON
+           num TextField, não como ArrayField. Duas tentativas de modelar
+           isso como ArrayField nativo (aninhado, depois achatado) bateram
+           em limitações confirmadas em produção nesta versão do OPNsense
+           (Add() quebra com ArrayField aninhado em ArrayField; leitura de
+           múltiplas linhas de um ArrayField achatado não volta na releitura
+           do Model). Mesma abordagem já validada no port pfSense. Os campos
+           "de topo" do grupo/link (enabled/strategy/thresholds/qual grupo é
+           monitorado) continuam no Model nativo, com diff/histórico normal
+           em System > Configuration History, só a lista de itens de
+           dentro é que vira JSON opaco. -->
+      <targets type="TextField">
+        <Required>N</Required>
+        <default>[]</default>
+      </targets>
+      <gateways type="TextField">
+        <Required>N</Required>
+        <default>[]</default>
+      </gateways>
+    </general>
+    <!-- Lista inteira de grupos (Gateway Groups monitorados) guardada como
+         JSON num único TextField, não mais como ArrayField. Confirmado em
+         produção/homologação, três vezes: ArrayField aninhado quebra o
+         Add(); ArrayField achatado com o mesmo nome de tag pra container e
+         linha não sobrevive à releitura; e até com nomes de tag diferentes
+         entre container ("groups") e linha ("group") a releitura de
+         múltiplas linhas voltou vazia. Ou seja, não é sobre nesting nem
+         sobre nome de tag, ArrayField multi-linha simplesmente não é
+         confiável nesta versão do OPNsense pro que precisamos aqui. Cada
+         item da lista já carrega targets/gateways dentro de si (mesmo
+         shape usado no general acima). -->
+    <groups_json type="TextField">
+      <Required>N</Required>
+      <default>[]</default>
+    </groups_json>
+  </items>
+</model>

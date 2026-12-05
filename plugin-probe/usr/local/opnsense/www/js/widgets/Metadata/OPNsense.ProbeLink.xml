@@ -1,0 +1,22 @@
+<metadata>
+  <ProbeLinkStatusWidget>
+    <filename>ProbeLinkStatusWidget.js</filename>
+    <link>/ui/probelink/index</link>
+    <endpoints>
+      <endpoint>/api/probelink/status/get</endpoint>
+      <endpoint>/api/probelink/status/monitoringstatus</endpoint>
+    </endpoints>
+    <translations>
+      <title>Monitor de Links</title>
+      <loading>Carregando...</loading>
+      <monitoring>Monitorando</monitoring>
+      <stopped>Parado</stopped>
+      <no_data>Nenhum dado disponível</no_data>
+      <group>Grupo</group>
+      <best_gw>Melhor GW</best_gw>
+      <loss>Perda (%)</loss>
+      <latency>Latência (ms)</latency>
+      <groups_title>Grupos de gateway a exibir</groups_title>
+    </translations>
+  </ProbeLinkStatusWidget>
+</metadata>

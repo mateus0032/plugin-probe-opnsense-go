@@ -1,0 +1,10 @@
+<acl>
+    <page-probelink>
+        <name>WebCfg - ProbeLink: Status Links</name>
+        <description>Allow access to the ProbeLink module</description>
+        <patterns>
+            <pattern>ui/probelink/*</pattern>
+            <pattern>api/probelink/*</pattern>
+        </patterns>
+    </page-probelink>
+</acl>

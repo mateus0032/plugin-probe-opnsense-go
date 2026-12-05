@@ -1,0 +1,25 @@
+# Build & package artifacts
+dist/
+work/
+*.pkg
+*.txz
+*.tar.gz
+plugin-probe/usr/local/bin/probelinkd
+
+# SQLite & logs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# Python cache (if any)
+__pycache__/
+*.pyc

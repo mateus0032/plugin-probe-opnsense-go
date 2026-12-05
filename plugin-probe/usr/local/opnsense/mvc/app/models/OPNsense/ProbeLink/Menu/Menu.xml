@@ -1,0 +1,9 @@
+<menu>
+  <Monitoramento VisibleName="Monitoramento" cssClass="fa fa-network-wired" order="15">
+    <ProbeLink order="10" VisibleName="Status" url="/ui/probelink/" cssClass="fa fa-chart-line" />
+    <ProbeLink_Settings order="20" VisibleName="Configurações" url="/ui/probelink/settings" cssClass="fa fa-cog" />
+    <ProbeLinkLogProbe order="30" VisibleName="Logs" url="/ui/probelink/logprobe" cssClass="fa fa-bug" />
+    <ProbeLinkGraphics order="40" VisibleName="Gráficos" url="/ui/probelink/graphics" cssClass="fa fa-chart-area" />
+    <ProbeLinkBackup order="50" VisibleName="Backup/Restore" url="/ui/probelink/backup" cssClass="fa fa-save" />
+  </Monitoramento>
+</menu>

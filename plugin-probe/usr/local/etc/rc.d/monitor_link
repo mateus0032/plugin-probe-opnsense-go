@@ -1,0 +1,220 @@
+#!/bin/sh
+# PROVIDE: monitor_link
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="monitor_link"
+rcvar="monitor_link_enable"
+command="/usr/local/bin/monitor_links_wrapper.sh"
+pidfile="/var/run/${name}.pid"
+logfile="/var/log/monitor_link.log"
+max_log_size=1048576  # 1MB = 1024 * 1024
+
+# Limitar tamanho do log
+limit_log_size() {
+    if [ -f "$logfile" ]; then
+        local size=$(stat -f %z "$logfile" 2>/dev/null || stat -c %s "$logfile" 2>/dev/null || echo 0)
+        if [ "$size" -gt "$max_log_size" ]; then
+            echo "Rotacionando log (tamanho: $size bytes)..."
+            # Backup e limitar
+            cp "$logfile" "${logfile}.old"
+            tail -n 500 "$logfile" > "${logfile}.tmp"
+            mv "${logfile}.tmp" "$logfile"
+            echo "Log rotacionado. Arquivo antigo salvo em ${logfile}.old"
+        fi
+    fi
+}
+
+load_rc_config $name
+: ${monitor_link_enable:="NO"}
+
+start_cmd="start_monitor_link"
+stop_cmd="stop_monitor_link"
+status_cmd="status_monitor_link"
+restart_cmd="restart_monitor_link"
+
+# ============================================================================
+# START COMMAND
+# ============================================================================
+
+start_monitor_link() {
+    local wrapper_pid
+
+    # Verifica se o wrapper já está em execução
+    wrapper_pid=$(pgrep -f "monitor_links_wrapper.sh")
+
+    if [ -n "$wrapper_pid" ]; then
+        echo "Monitor de links já está em execução com PID: $wrapper_pid"
+        return 1
+    fi
+
+    # Criar arquivo de log se não existir
+    if [ ! -f "$logfile" ]; then
+        touch "$logfile"
+    fi
+
+    # Limitar tamanho do log ao iniciar
+    limit_log_size
+
+    echo "Iniciando Monitor de links..."
+
+    # Inicia o wrapper em background
+    nohup "$command" >> "$logfile" 2>&1 &
+
+    # Pequeno delay para garantir que o wrapper iniciou
+    sleep 1
+
+    # Obter PID do wrapper
+    wrapper_pid=$(pgrep -f "monitor_links_wrapper.sh")
+
+    if [ -n "$wrapper_pid" ]; then
+        echo "$wrapper_pid" > "$pidfile"
+        echo "Monitor de links iniciado com PID: $wrapper_pid"
+        return 0
+    else
+        echo "Falha ao iniciar Monitor de links"
+        return 1
+    fi
+}
+
+# ============================================================================
+# STOP COMMAND
+# ============================================================================
+
+stop_monitor_link() {
+    local wrapper_pid python_pids
+
+    # Descobrir PID do wrapper
+    if [ -f "$pidfile" ]; then
+        wrapper_pid=$(cat "$pidfile")
+    else
+        wrapper_pid=$(pgrep -f "monitor_links_wrapper.sh")
+    fi
+
+    if [ -z "$wrapper_pid" ]; then
+        echo "Monitor de links não está em execução (wrapper não encontrado)"
+    else
+        echo "Parando Monitor de links (wrapper PID: $wrapper_pid)..."
+
+        # Tenta SIGTERM gracioso no wrapper
+        if kill -TERM "$wrapper_pid" 2>/dev/null; then
+            local counter=0
+            while [ $counter -lt 5 ]; do
+                if ! kill -0 "$wrapper_pid" 2>/dev/null; then
+                    echo "Wrapper parado com sucesso"
+                    break
+                fi
+                sleep 1
+                counter=$((counter + 1))
+            done
+
+            # Se ainda existir após 5s, força
+            if kill -0 "$wrapper_pid" 2>/dev/null; then
+                echo "Forçando encerramento do wrapper (SIGKILL)..."
+                kill -KILL "$wrapper_pid" 2>/dev/null || true
+            fi
+        else
+            echo "Falha ao enviar SIGTERM para o wrapper (pode já ter saído)"
+        fi
+    fi
+
+    # Em qualquer caso, garantir que NENHUM probelinkd fique rodando
+    python_pids=$(pgrep -x "probelinkd")
+    if [ -n "$python_pids" ]; then
+        echo "Finalizando daemon probelinkd: $python_pids"
+        pkill -TERM -x "probelinkd" 2>/dev/null || true
+        
+        local py_counter=0
+        while [ $py_counter -lt 3 ]; do
+            if ! pgrep -x "probelinkd" > /dev/null; then
+                break
+            fi
+            sleep 1
+            py_counter=$((py_counter + 1))
+        done
+
+        if pgrep -x "probelinkd" > /dev/null; then
+            echo "Aviso: forçando encerramento do probelinkd (SIGKILL)..."
+            pkill -KILL -x "probelinkd" 2>/dev/null || true
+            sleep 1
+        fi
+    fi
+
+    # Limpar arquivo de log ao parar
+    if [ -f "$logfile" ]; then
+        echo "Limpando arquivo de log..."
+        > "$logfile"
+    fi
+
+    rm -f "$pidfile"
+    return 0
+}
+
+
+# ============================================================================
+# STATUS COMMAND
+# ============================================================================
+
+status_monitor_link() {
+    local wrapper_pid python_pid
+
+    # Verificar PID do wrapper
+    if [ -f "$pidfile" ]; then
+        wrapper_pid=$(cat "$pidfile")
+        if kill -0 "$wrapper_pid" 2>/dev/null; then
+            echo "Monitor de links está ATIVO"
+            echo "  Wrapper PID: $wrapper_pid"
+        else
+            echo "Monitor de links está INATIVO (arquivo PID órfão)"
+            rm -f "$pidfile"
+            return 1
+        fi
+    else
+        wrapper_pid=$(pgrep -f "monitor_links_wrapper.sh")
+        if [ -n "$wrapper_pid" ]; then
+            echo "Monitor de links está ATIVO"
+            echo "  Wrapper PID: $wrapper_pid"
+            echo "$wrapper_pid" > "$pidfile"
+        else
+            echo "Monitor de links está INATIVO"
+            return 1
+        fi
+    fi
+
+    # Verificar PID do daemon Go
+    python_pid=$(pgrep -x "probelinkd" | head -1)
+    if [ -n "$python_pid" ]; then
+        echo "  Daemon probelinkd PID: $python_pid"
+    else
+        echo "  Daemon probelinkd: NÃO ENCONTRADO"
+    fi
+
+    # Informações do log
+    if [ -f "$logfile" ]; then
+        echo ""
+        echo "Arquivo de log: $logfile"
+        echo "Últimas linhas:"
+        tail -5 "$logfile" | sed 's/^/  /'
+    fi
+
+    return 0
+}
+
+# ============================================================================
+# RESTART COMMAND
+# ============================================================================
+
+restart_monitor_link() {
+    echo "Reiniciando Monitor de links..."
+    stop_monitor_link
+    sleep 2
+    start_monitor_link
+}
+
+# ============================================================================
+# EXECUTAR COMANDO
+# ============================================================================
+
+run_rc_command "$1"

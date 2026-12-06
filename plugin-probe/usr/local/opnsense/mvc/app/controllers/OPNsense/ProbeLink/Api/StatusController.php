@@ -316,6 +316,7 @@ class StatusController extends ApiControllerBase
 
         try {
             $db = new \SQLITE3($db_path);
+            $db->busyTimeout(5000);
 
             $groups = array();
 
@@ -459,6 +460,7 @@ class StatusController extends ApiControllerBase
             $html .= '<table class="table table-condensed"><thead><tr><th>Table</th><th>Records</th></tr></thead><tbody>';
             try {
                 $db = new \SQLITE3($db_path);
+                $db->busyTimeout(5000);
                 // NOT LIKE 'sqlite_%' impede a leitura de índices e metadados ocultos que causavam o Erro Fatal
                 $query = $db->query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
 

@@ -579,6 +579,7 @@ func (e *Engine) ProbeICMP(ctx context.Context, target, sourceIP string, timeout
 	}
 	sentList := make([]inflight, 0, packetCount)
 
+sendLoop:
 	for seq := 0; seq < packetCount; seq++ {
 		key := icmpKey{id: baseID, seq: uint16(seq)}
 		ch := sock.register(key)
@@ -602,23 +603,28 @@ func (e *Engine) ProbeICMP(ctx context.Context, target, sourceIP string, timeout
 		if seq < packetCount-1 {
 			select {
 			case <-ctx.Done():
-				break
+				break sendLoop
 			case <-time.After(25 * time.Millisecond):
 			}
 		}
 	}
 
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
 	latencies := make([]float64, 0, len(sentList))
 	for _, inf := range sentList {
+		// Se o pacote já respondeu antes do deadline, coleta imediatamente.
 		select {
 		case rep := <-inf.ch:
 			latencies = append(latencies, float64(rep.recvTime.Sub(inf.sendTime).Microseconds())/1000.0)
-		case <-deadline.C:
-			sock.unregister(inf.key)
-		case <-ctx.Done():
+			continue
+		default:
+		}
+		select {
+		case rep := <-inf.ch:
+			latencies = append(latencies, float64(rep.recvTime.Sub(inf.sendTime).Microseconds())/1000.0)
+		case <-probeCtx.Done():
 			sock.unregister(inf.key)
 		}
 	}

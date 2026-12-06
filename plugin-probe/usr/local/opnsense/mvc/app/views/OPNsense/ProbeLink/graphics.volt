@@ -129,14 +129,15 @@
     if (!g_initialized) {
       $('#graphtabs').empty();
       $('#graphtabs-content').empty();
-
-      let isFirst = true;
-      for (let gid in response.data) {
-        let group = response.data[gid];
-        createTab(gid, group.name, isFirst);
-        isFirst = false;
-      }
+      g_charts = {};
       g_initialized = true;
+    }
+
+    for (let gid in response.data) {
+      if (document.getElementById('tab_' + gid) === null) {
+        let isFirst = $('#graphtabs li').length === 0;
+        createTab(gid, response.data[gid].name, isFirst);
+      }
     }
 
     let colorPalette = ['#e6194B', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00', '#ffff33', '#a65628', '#f781bf', '#999999'];
@@ -240,7 +241,6 @@
   }
 
   $(document).ready(function () {
-    load_data();
     (function poller() {
       load_data();
       setTimeout(poller, g_interval);

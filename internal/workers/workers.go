@@ -26,6 +26,7 @@ type PingChecker interface {
 // ConfigUpdater abstrai updater.XMLUpdater para testes unitários.
 type ConfigUpdater interface {
 	GetCurrentGatewayFromXML() string
+	GetCurrentGroupGatewayFromXML(groupName string) string
 	UpdateDefaultGatewayPriorities(bestGWID string, ranked []logic.GatewayResult) bool
 	UpdateGatewayGroupTiers(bestGWID, groupName string, ranked []logic.GatewayResult) bool
 }
@@ -243,6 +244,12 @@ func ProcessGroup(
 	}
 
 	currentGW := state.CurrentGateway
+	xmlActiveGW := upd.GetCurrentGroupGatewayFromXML(groupID)
+	if currentGW == "" && xmlActiveGW != "" {
+		currentGW = xmlActiveGW
+		state.CurrentGateway = currentGW
+		_ = db.UpdateGrpState(state)
+	}
 
 	rawResults := make([]ping.CheckResult, len(probes))
 	var wg sync.WaitGroup
@@ -340,6 +347,14 @@ func ProcessGroup(
 				}
 				state.PendingGateway = ""
 				state.PendingCount = 0
+
+				if xmlActiveGW != "" && !SameGW(xmlActiveGW, bestGW) {
+					ordered := orderWithWinner(*best, results)
+					if upd.UpdateGatewayGroupTiers(bestGW, groupID, ordered) {
+						logger.Printf("[DEBUG] -> SYNC GROUP %s XML to %s (was %s)", groupID, bestGW, xmlActiveGW)
+						state.CurrentGateway = bestGW
+					}
+				}
 			}
 
 			state.LastRun = now

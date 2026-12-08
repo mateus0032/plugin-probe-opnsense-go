@@ -64,11 +64,14 @@ func TestPickBest(t *testing.T) {
 		{"latency_only switches", []GatewayResult{gw("WAN1", 0, 80), gw("WAN2", 0, 20)}, "latency_only", "WAN2"},
 		{"loss_then_latency loss priority", []GatewayResult{gw("WAN1", 10, 5), gw("WAN2", 1, 200)}, "loss_then_latency", "WAN2"},
 		{"loss_then_latency both high loss", []GatewayResult{gw("WAN1", 40, 10), gw("WAN2", 20, 100)}, "loss_then_latency", "WAN2"},
-		{"loss_then_latency both healthy keeps primary", []GatewayResult{gw("WAN1", 0, 49), gw("WAN2", 0, 10)}, "loss_then_latency", "WAN1"},
-		{"loss_then_latency jitter margin keeps primary", []GatewayResult{gw("WAN1", 0, 54), gw("WAN2", 0, 10)}, "loss_then_latency", "WAN1"},
+		{"loss_then_latency picks faster link over 3pct margin regardless of order", []GatewayResult{gw("WAN1", 0, 41.1), gw("WAN2", 0, 11.1), gw("WAN3", 0, 20.9)}, "loss_then_latency", "WAN2"},
+		{"loss_then_latency keeps order when within 3pct latency margin", []GatewayResult{gw("WAN1", 0, 11.3), gw("WAN2", 0, 11.1)}, "loss_then_latency", "WAN1"},
+		{"loss_then_latency switches when over 3pct latency margin", []GatewayResult{gw("WAN1", 0, 11.5), gw("WAN2", 0, 11.1)}, "loss_then_latency", "WAN2"},
 		{"loss_then_latency degraded primary switches", []GatewayResult{gw("WAN1", 0, 56), gw("WAN2", 0, 20)}, "loss_then_latency", "WAN2"},
-		{"loss_then_latency both degraded within 5pct keeps primary", []GatewayResult{gw("WAN1", 0, 103), gw("WAN2", 0, 100)}, "loss_then_latency", "WAN1"},
-		{"loss_then_latency both degraded over 5pct switches", []GatewayResult{gw("WAN1", 0, 120), gw("WAN2", 0, 100)}, "loss_then_latency", "WAN2"},
+		{"loss_then_latency degraded primary picks lowest latency healthy backup", []GatewayResult{gw("WAN1", 0, 80), gw("WAN2", 0, 40), gw("WAN3", 0, 11.5)}, "loss_then_latency", "WAN3"},
+		{"loss_then_latency failed primary picks lowest latency healthy backup", []GatewayResult{gw("WAN1", 100, 0), gw("WAN2", 0, 41.7), gw("WAN3", 0, 11.5), gw("WAN4", 0, 21.2)}, "loss_then_latency", "WAN3"},
+		{"loss_then_latency both degraded within 3pct keeps primary", []GatewayResult{gw("WAN1", 0, 103), gw("WAN2", 0, 100)}, "loss_then_latency", "WAN1"},
+		{"loss_then_latency both degraded over 3pct switches", []GatewayResult{gw("WAN1", 0, 104), gw("WAN2", 0, 100)}, "loss_then_latency", "WAN2"},
 		{"unknown strategy fallback", []GatewayResult{gw("WAN1", 5, 10), gw("WAN2", 1, 40)}, "unknown", "WAN2"},
 	}
 

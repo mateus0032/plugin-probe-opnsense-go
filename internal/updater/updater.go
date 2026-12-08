@@ -1,8 +1,11 @@
 // Package updater gerencia modificações cirúrgicas em /conf/config.xml do OPNsense:
 //   - Default Link: reescreve <priority> em <gateway_item> e dispara `configctl interface routes configure`
-//   - Gateway Groups: reescreve tiers (1/2) em <gateway_group>/<item> e dispara `configctl filter reload`
+//   - Gateway Groups: reescreve tiers em <gateway_group> (suportando tanto o formato OPNsense 26.7+
+//     com <item> para Tier 1 e <item2>..<item5> em CSV quanto o formato legado <item>GW|tier</item>)
+//     e dispara `configctl filter reload`.
 //
-// Usa substituição cirúrgica por offset para manter 100% do restante de /conf/config.xml intacto.
+// Usa substituição cirúrgica por offset com escrita atômica e mutex para manter
+// 100% do restante de /conf/config.xml intacto (preservando permissões e dono).
 package updater
 
 import (
@@ -15,9 +18,12 @@ import (
 	"log/syslog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mateus0032/probelink-opnsense-go/internal/config"
@@ -30,6 +36,8 @@ type XMLUpdater struct {
 	Logger       *log.Logger
 	RunConfigctl func(args ...string) bool
 	sysWriter    *syslog.Writer
+
+	fileMu sync.Mutex
 
 	cacheMu    sync.Mutex
 	xmlModTime time.Time
@@ -74,7 +82,57 @@ func (u *XMLUpdater) backupConfig() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(u.Config.ConfigXML+".backup_probelink", data, 0o600)
+	return os.WriteFile(u.Config.ConfigXML+".backup_probelink", data, 0o640)
+}
+
+// writeConfigAtomic escreve o arquivo de forma atômica (temp + rename no mesmo diretório),
+// preservando permissões e uid/gid originais (ex.: wwwonly:wheel 0640 no OPNsense).
+func writeConfigAtomic(path string, data []byte) error {
+	mode := os.FileMode(0o640)
+	uid, gid := -1, -1
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+			uid = int(sys.Uid)
+			gid = int(sys.Gid)
+		}
+	}
+
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".config.xml.probelink.*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return err
+	}
+	if uid >= 0 && gid >= 0 {
+		_ = os.Chown(tmpPath, uid, gid)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func (u *XMLUpdater) defaultRunConfigctl(args ...string) bool {
@@ -102,6 +160,14 @@ type textSpan struct {
 	text  string
 }
 
+type elemSpan struct {
+	fullStart  int64 // início de '<tag...'
+	fullEnd    int64 // fim após '</tag>' ou '/>'
+	innerStart int64 // início do texto interno
+	innerEnd   int64 // fim do texto interno
+	text       string
+}
+
 type parsedGatewayItem struct {
 	name      string
 	hasPrio   bool
@@ -110,8 +176,38 @@ type parsedGatewayItem struct {
 }
 
 type parsedGroup struct {
-	name  string
-	items []textSpan
+	name      string
+	hasUUID   bool
+	items     []elemSpan       // tags <item>
+	tierElems map[int]elemSpan // tags <item2>..<item5> (OPNsense 26.7+)
+	endOffset int64            // offset do início de </gateway_group>
+}
+
+// isNewSchema retorna true se o <gateway_group> usa o modelo MVC do OPNsense 26.7+
+// (<item> = Tier 1 em CSV, <item2>..<item5> = Tiers 2..5 em CSV).
+func (g *parsedGroup) isNewSchema() bool {
+	if len(g.tierElems) > 0 || g.hasUUID {
+		return true
+	}
+	if len(g.items) == 1 && !strings.Contains(g.items[0].text, "|") {
+		return true
+	}
+	return false
+}
+
+func parseTierTag(tag string) (int, bool) {
+	switch tag {
+	case "item2":
+		return 2, true
+	case "item3":
+		return 3, true
+	case "item4":
+		return 4, true
+	case "item5":
+		return 5, true
+	default:
+		return 0, false
+	}
 }
 
 func parseConfigXML(raw []byte) ([]parsedGatewayItem, []parsedGroup, error) {
@@ -125,7 +221,8 @@ func parseConfigXML(raw []byte) ([]parsedGatewayItem, []parsedGroup, error) {
 
 	inItemName, inItemPrio := false, false
 	inGrpName, inGrpItem := false, false
-	var spanStart int64
+	inGrpTier := 0
+	var elemStart, spanStart int64
 	var buf strings.Builder
 
 	for {
@@ -137,6 +234,7 @@ func parseConfigXML(raw []byte) ([]parsedGatewayItem, []parsedGroup, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		tokEnd := dec.InputOffset()
 
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -150,25 +248,40 @@ func parseConfigXML(raw []byte) ([]parsedGatewayItem, []parsedGroup, error) {
 					buf.Reset()
 				case "priority":
 					inItemPrio = true
-					spanStart = dec.InputOffset()
+					spanStart = tokEnd
 					buf.Reset()
 				}
 			} else if t.Name.Local == "gateway_group" {
-				curGroup = &parsedGroup{}
+				hasUUID := false
+				for _, attr := range t.Attr {
+					if attr.Name.Local == "uuid" && strings.TrimSpace(attr.Value) != "" {
+						hasUUID = true
+						break
+					}
+				}
+				curGroup = &parsedGroup{
+					hasUUID:   hasUUID,
+					tierElems: make(map[int]elemSpan),
+				}
 			} else if curGroup != nil && len(stack) >= 2 && stack[len(stack)-2] == "gateway_group" {
-				switch t.Name.Local {
-				case "name":
+				if t.Name.Local == "name" {
 					inGrpName = true
 					buf.Reset()
-				case "item":
+				} else if t.Name.Local == "item" {
 					inGrpItem = true
-					spanStart = dec.InputOffset()
+					elemStart = tokStart
+					spanStart = tokEnd
+					buf.Reset()
+				} else if tier, ok := parseTierTag(t.Name.Local); ok {
+					inGrpTier = tier
+					elemStart = tokStart
+					spanStart = tokEnd
 					buf.Reset()
 				}
 			}
 
 		case xml.CharData:
-			if inItemName || inItemPrio || inGrpName || inGrpItem {
+			if inItemName || inItemPrio || inGrpName || inGrpItem || inGrpTier > 0 {
 				buf.Write(t)
 			}
 
@@ -192,9 +305,27 @@ func parseConfigXML(raw []byte) ([]parsedGatewayItem, []parsedGroup, error) {
 					curGroup.name = strings.TrimSpace(buf.String())
 					inGrpName = false
 				} else if inGrpItem && t.Name.Local == "item" {
-					curGroup.items = append(curGroup.items, textSpan{start: spanStart, end: tokStart, text: buf.String()})
+					curGroup.items = append(curGroup.items, elemSpan{
+						fullStart:  elemStart,
+						fullEnd:    tokEnd,
+						innerStart: spanStart,
+						innerEnd:   tokStart,
+						text:       buf.String(),
+					})
 					inGrpItem = false
+				} else if inGrpTier > 0 {
+					if tier, ok := parseTierTag(t.Name.Local); ok && tier == inGrpTier {
+						curGroup.tierElems[tier] = elemSpan{
+							fullStart:  elemStart,
+							fullEnd:    tokEnd,
+							innerStart: spanStart,
+							innerEnd:   tokStart,
+							text:       buf.String(),
+						}
+						inGrpTier = 0
+					}
 				} else if t.Name.Local == "gateway_group" {
+					curGroup.endOffset = tokStart
 					groups = append(groups, *curGroup)
 					curGroup = nil
 				}
@@ -258,6 +389,61 @@ func (u *XMLUpdater) GetCurrentGatewayFromXML() string {
 	return active
 }
 
+// parseGatewayNamesFromValue extrai nomes de gateways de um valor CSV ou legado "GW|tier".
+func parseGatewayNamesFromValue(val string) []string {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(val, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if idx := strings.IndexByte(part, '|'); idx >= 0 {
+			part = strings.TrimSpace(part[:idx])
+		}
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// GetCurrentGroupGatewayFromXML retorna o gateway ativo (Tier 1) de um <gateway_group>.
+// Suporta tanto OPNsense 26.7+ (<item>GW_NAME</item>) quanto legado (<item>GW_NAME|1</item>).
+func (u *XMLUpdater) GetCurrentGroupGatewayFromXML(groupName string) string {
+	_, groups, err := u.loadCached()
+	if err != nil {
+		return ""
+	}
+	targetGroup := strings.ToUpper(strings.TrimSpace(groupName))
+	for i := range groups {
+		g := &groups[i]
+		if strings.ToUpper(g.name) != targetGroup {
+			continue
+		}
+		if g.isNewSchema() {
+			for _, it := range g.items {
+				names := parseGatewayNamesFromValue(it.text)
+				if len(names) > 0 {
+					return strings.ToUpper(names[0])
+				}
+			}
+			return ""
+		}
+		for _, it := range g.items {
+			parts := strings.Split(strings.TrimSpace(it.text), "|")
+			if len(parts) >= 2 && strings.TrimSpace(parts[1]) == "1" {
+				return strings.ToUpper(strings.TrimSpace(parts[0]))
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
 type byteReplacement struct {
 	start int64
 	end   int64
@@ -265,9 +451,13 @@ type byteReplacement struct {
 }
 
 func applyReplacements(orig []byte, reps []byteReplacement) []byte {
+	sorted := append([]byteReplacement(nil), reps...)
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].start < sorted[j].start
+	})
 	out := append([]byte(nil), orig...)
-	for i := len(reps) - 1; i >= 0; i-- {
-		r := reps[i]
+	for i := len(sorted) - 1; i >= 0; i-- {
+		r := sorted[i]
 		next := make([]byte, 0, len(out)-int(r.end-r.start)+len(r.raw))
 		next = append(next, out[:r.start]...)
 		next = append(next, r.raw...)
@@ -275,6 +465,17 @@ func applyReplacements(orig []byte, reps []byteReplacement) []byte {
 		out = next
 	}
 	return out
+}
+
+func xmlTagBytes(tag, text string) []byte {
+	if text == "" {
+		return []byte("<" + tag + "/>")
+	}
+	var buf bytes.Buffer
+	buf.WriteString("<" + tag + ">")
+	_ = xml.EscapeText(&buf, []byte(text))
+	buf.WriteString("</" + tag + ">")
+	return buf.Bytes()
 }
 
 // UpdateDefaultGatewayPriorities reescreve <priority> dos <gateway_item> no /conf/config.xml
@@ -286,13 +487,16 @@ func (u *XMLUpdater) UpdateDefaultGatewayPriorities(bestGWID string, ranked []lo
 		return true
 	}
 
+	u.fileMu.Lock()
 	raw, err := os.ReadFile(u.Config.ConfigXML)
 	if err != nil {
+		u.fileMu.Unlock()
 		u.logInfo("ERROR: Could not read config.xml: %v", err)
 		return false
 	}
 	items, _, err := parseConfigXML(raw)
 	if err != nil || len(items) == 0 {
+		u.fileMu.Unlock()
 		u.logInfo("ERROR: No gateway items found in config.xml")
 		return false
 	}
@@ -347,16 +551,19 @@ func (u *XMLUpdater) UpdateDefaultGatewayPriorities(bestGWID string, ranked []lo
 	}
 
 	if len(reps) == 0 {
+		u.fileMu.Unlock()
 		return true
 	}
 
 	out := applyReplacements(raw, reps)
 	_ = u.backupConfig()
-	if err := os.WriteFile(u.Config.ConfigXML, out, 0o644); err != nil {
+	if err := writeConfigAtomic(u.Config.ConfigXML, out); err != nil {
+		u.fileMu.Unlock()
 		u.logInfo("ERROR: failed to write config.xml: %v", err)
 		return false
 	}
 	u.invalidateCache()
+	u.fileMu.Unlock()
 
 	if u.RunConfigctl("interface", "routes", "configure") {
 		return true
@@ -366,6 +573,7 @@ func (u *XMLUpdater) UpdateDefaultGatewayPriorities(bestGWID string, ranked []lo
 
 // UpdateGatewayGroupTiers reescreve os tiers (1=vencedor, 2=backups) de um <gateway_group>
 // e dispara `configctl filter reload`.
+// Suporta automaticamente o schema OPNsense 26.7+ (<item> + <item2>..<item5> CSV) e o legado (<item>GW|tier</item>).
 func (u *XMLUpdater) UpdateGatewayGroupTiers(bestGWID, groupName string, ranked []logic.GatewayResult) bool {
 	u.logInfo("update_gateway_group_tiers called: best=%s, group=%s", bestGWID, groupName)
 	if len(ranked) < 2 {
@@ -373,13 +581,16 @@ func (u *XMLUpdater) UpdateGatewayGroupTiers(bestGWID, groupName string, ranked 
 		return true
 	}
 
+	u.fileMu.Lock()
 	raw, err := os.ReadFile(u.Config.ConfigXML)
 	if err != nil {
+		u.fileMu.Unlock()
 		u.logInfo("ERROR: Could not read config.xml: %v", err)
 		return false
 	}
 	_, groups, err := parseConfigXML(raw)
 	if err != nil {
+		u.fileMu.Unlock()
 		u.logInfo("ERROR: Could not parse config.xml: %v", err)
 		return false
 	}
@@ -393,10 +604,161 @@ func (u *XMLUpdater) UpdateGatewayGroupTiers(bestGWID, groupName string, ranked 
 		}
 	}
 	if found == nil {
+		u.fileMu.Unlock()
 		u.logInfo("ERROR: Group %s not found in XML", targetGroup)
 		return false
 	}
 
+	var reps []byteReplacement
+	if found.isNewSchema() {
+		reps = u.buildNewSchemaGroupReplacements(found, bestGWID, groupName, ranked)
+	} else {
+		reps = u.buildLegacyGroupReplacements(found, bestGWID, groupName, ranked)
+	}
+
+	if len(reps) == 0 {
+		u.fileMu.Unlock()
+		return true
+	}
+
+	out := applyReplacements(raw, reps)
+	_ = u.backupConfig()
+	if err := writeConfigAtomic(u.Config.ConfigXML, out); err != nil {
+		u.fileMu.Unlock()
+		u.logInfo("ERROR: failed to write config.xml: %v", err)
+		return false
+	}
+	u.invalidateCache()
+	u.fileMu.Unlock()
+	return u.RunConfigctl("filter", "reload")
+}
+
+// buildNewSchemaGroupReplacements gera substituições para o formato OPNsense 26.7+:
+//   - <item>: apenas o gateway vencedor (Tier 1, sem "|1")
+//   - <item2>: demais gateways em CSV (Tier 2)
+//   - <item3>..<item5>: remove qualquer gateway que foi promovido para Tier 1/2 para evitar duplicatas
+func (u *XMLUpdater) buildNewSchemaGroupReplacements(found *parsedGroup, bestGWID, groupName string, ranked []logic.GatewayResult) []byteReplacement {
+	targetBestUpper := strings.ToUpper(strings.TrimSpace(bestGWID))
+	winnerName := strings.TrimSpace(bestGWID)
+	for _, r := range ranked {
+		name := strings.TrimSpace(r.Probe.GatewayName)
+		if strings.ToUpper(name) == targetBestUpper {
+			winnerName = name
+			break
+		}
+	}
+
+	// Coleta gateways de Tier 2: todos de ranked (exceto o vencedor), preservando ordem,
+	// mais quaisquer outros que estavam em <item> ou <item2> (evitando perda silenciosa).
+	seen := map[string]bool{targetBestUpper: true}
+	var tier2 []string
+	addTier2 := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		upper := strings.ToUpper(name)
+		if seen[upper] {
+			return
+		}
+		seen[upper] = true
+		tier2 = append(tier2, name)
+	}
+
+	for _, r := range ranked {
+		addTier2(r.Probe.GatewayName)
+	}
+	for _, it := range found.items {
+		for _, n := range parseGatewayNamesFromValue(it.text) {
+			addTier2(n)
+		}
+	}
+	if t2, ok := found.tierElems[2]; ok {
+		for _, n := range parseGatewayNamesFromValue(t2.text) {
+			addTier2(n)
+		}
+	}
+
+	newTier1Str := winnerName
+	newTier2Str := strings.Join(tier2, ",")
+
+	var reps []byteReplacement
+
+	// 1. Atualiza <item> (Tier 1)
+	if len(found.items) > 0 {
+		first := found.items[0]
+		if strings.TrimSpace(first.text) != newTier1Str {
+			u.logInfo("XML UPDATE Group %s (26.7+): Tier 1 %q -> %q", groupName, strings.TrimSpace(first.text), newTier1Str)
+			u.syslogAlert(fmt.Sprintf("Gateway Group '%s' Shift: active Tier 1 gateway changed to %s", groupName, newTier1Str), false)
+			reps = append(reps, byteReplacement{
+				start: first.fullStart,
+				end:   first.fullEnd,
+				raw:   xmlTagBytes("item", newTier1Str),
+			})
+		}
+		// Remove eventuais <item> extras legados dentro de um grupo já no schema novo
+		for _, extra := range found.items[1:] {
+			reps = append(reps, byteReplacement{start: extra.fullStart, end: extra.fullEnd, raw: nil})
+		}
+	} else {
+		u.logInfo("XML UPDATE Group %s (26.7+): inserting Tier 1 %q", groupName, newTier1Str)
+		reps = append(reps, byteReplacement{
+			start: found.endOffset,
+			end:   found.endOffset,
+			raw:   append(xmlTagBytes("item", newTier1Str), '\n'),
+		})
+	}
+
+	// 2. Atualiza <item2> (Tier 2)
+	if t2, ok := found.tierElems[2]; ok {
+		if strings.TrimSpace(t2.text) != newTier2Str {
+			u.logInfo("XML UPDATE Group %s (26.7+): Tier 2 %q -> %q", groupName, strings.TrimSpace(t2.text), newTier2Str)
+			reps = append(reps, byteReplacement{
+				start: t2.fullStart,
+				end:   t2.fullEnd,
+				raw:   xmlTagBytes("item2", newTier2Str),
+			})
+		}
+	} else if newTier2Str != "" {
+		u.logInfo("XML UPDATE Group %s (26.7+): inserting Tier 2 %q", groupName, newTier2Str)
+		reps = append(reps, byteReplacement{
+			start: found.endOffset,
+			end:   found.endOffset,
+			raw:   append(xmlTagBytes("item2", newTier2Str), '\n'),
+		})
+	}
+
+	// 3. Remove duplicatas de <item3>..<item5> (se algum gateway estiver em Tier 1 ou Tier 2)
+	for tier := 3; tier <= 5; tier++ {
+		elem, ok := found.tierElems[tier]
+		if !ok {
+			continue
+		}
+		existing := parseGatewayNamesFromValue(elem.text)
+		if len(existing) == 0 {
+			continue
+		}
+		var kept []string
+		for _, n := range existing {
+			if !seen[strings.ToUpper(n)] {
+				kept = append(kept, n)
+			}
+		}
+		newVal := strings.Join(kept, ",")
+		if newVal != strings.TrimSpace(elem.text) {
+			tag := fmt.Sprintf("item%d", tier)
+			reps = append(reps, byteReplacement{
+				start: elem.fullStart,
+				end:   elem.fullEnd,
+				raw:   xmlTagBytes(tag, newVal),
+			})
+		}
+	}
+
+	return reps
+}
+
+func (u *XMLUpdater) buildLegacyGroupReplacements(found *parsedGroup, bestGWID, groupName string, ranked []logic.GatewayResult) []byteReplacement {
 	targetBest := strings.ToUpper(strings.TrimSpace(bestGWID))
 	tierMap := make(map[string]int, len(ranked))
 	for _, r := range ranked {
@@ -438,7 +800,7 @@ func (u *XMLUpdater) UpdateGatewayGroupTiers(bestGWID, groupName string, ranked 
 				parts[1] = "2"
 				var esc bytes.Buffer
 				_ = xml.EscapeText(&esc, []byte(strings.Join(parts, "|")))
-				reps = append(reps, byteReplacement{start: it.start, end: it.end, raw: esc.Bytes()})
+				reps = append(reps, byteReplacement{start: it.innerStart, end: it.innerEnd, raw: esc.Bytes()})
 			}
 			continue
 		}
@@ -456,20 +818,8 @@ func (u *XMLUpdater) UpdateGatewayGroupTiers(bestGWID, groupName string, ranked 
 			parts[1] = strconv.Itoa(newTier)
 			var esc bytes.Buffer
 			_ = xml.EscapeText(&esc, []byte(strings.Join(parts, "|")))
-			reps = append(reps, byteReplacement{start: it.start, end: it.end, raw: esc.Bytes()})
+			reps = append(reps, byteReplacement{start: it.innerStart, end: it.innerEnd, raw: esc.Bytes()})
 		}
 	}
-
-	if len(reps) == 0 {
-		return true
-	}
-
-	out := applyReplacements(raw, reps)
-	_ = u.backupConfig()
-	if err := os.WriteFile(u.Config.ConfigXML, out, 0o644); err != nil {
-		u.logInfo("ERROR: failed to write config.xml: %v", err)
-		return false
-	}
-	u.invalidateCache()
-	return u.RunConfigctl("filter", "reload")
+	return reps
 }

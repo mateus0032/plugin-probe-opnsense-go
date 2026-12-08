@@ -56,10 +56,11 @@
                 online.sort(function (a, b) { return (a.loss || 100) - (b.loss || 100); });
                 return online[0].interface || online[0].gateway_name;
             } else {
-                online.sort(function (a, b) { return (a.loss || 100) - (b.loss || 100); });
-                if (online[0].loss > 0) {
-                    online.sort(function (a, b) { return (a.latency || 9999) - (b.latency || 9999); });
-                }
+                online.sort(function (a, b) {
+                    var lossDiff = (a.loss || 0) - (b.loss || 0);
+                    if (lossDiff !== 0) return lossDiff;
+                    return (a.latency || 9999) - (b.latency || 9999);
+                });
                 return online[0].interface || online[0].gateway_name;
             }
         }
@@ -84,7 +85,7 @@
 
                     var statusBadge = '';
                     if (gw.status === 'online') statusBadge = '<span class="label label-success"><i class="fa fa-check"></i> Online</span>';
-                    else if (gw.status === 'warning') statusBadge = '<span class="label label-warning"><i class="fa fa-exclamation"></i> Instável</span>';
+                    else if (gw.status === 'warning' || gw.status === 'degraded') statusBadge = '<span class="label label-warning"><i class="fa fa-exclamation"></i> Instável</span>';
                     else statusBadge = '<span class="label label-danger"><i class="fa fa-times"></i> Offline</span>';
 
                     var activeBadge = isActive ? '<span class="label label-primary" style="margin-left: 5px; font-size: 11px;"><i class="fa fa-star"></i> ATIVO</span>' : '';

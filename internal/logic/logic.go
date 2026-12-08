@@ -71,50 +71,53 @@ func PickBest(results []GatewayResult, strategy string, lossLimit, latLimit floa
 		return &res
 
 	case "loss_then_latency":
-		best := primary
-		for _, cand := range results[1:] {
-			// 1. Avaliação de perda de pacotes (prioridade máxima)
-			if best.Loss <= lossLimit && cand.Loss > lossLimit {
-				continue
-			}
-			if cand.Loss <= lossLimit && best.Loss > lossLimit {
-				best = cand
-				continue
-			}
-			if best.Loss > lossLimit && cand.Loss > lossLimit {
-				if cand.Loss < best.Loss {
-					best = cand
-				}
-				continue
-			}
-
-			// 2. Avaliação de latência (ambos abaixo do limite de perda)
-			if best.Latency <= latLimit && cand.Latency <= latLimit {
-				continue
-			}
-
-			degradedThreshold := latLimit * 1.10
-			bestDegraded := best.Latency > degradedThreshold
-			candDegraded := cand.Latency > degradedThreshold
-
-			if bestDegraded && !candDegraded {
-				best = cand
-				continue
-			}
-
-			// 3. Ambos degradados (> 10%)
-			if bestDegraded && candDegraded {
-				minLat := math.Min(best.Latency, cand.Latency)
-				if minLat > 0 {
-					diffPercent := math.Abs(best.Latency-cand.Latency) / minLat
-					if diffPercent > 0.05 && cand.Latency < best.Latency {
-						best = cand
-					}
-				}
-				continue
+		// 1. Filtra gateways dentro do limite de perda (Loss <= lossLimit).
+		var healthy []GatewayResult
+		for _, r := range results {
+			if r.Loss <= lossLimit {
+				healthy = append(healthy, r)
 			}
 		}
-		res := best
+
+		// Se nenhum está dentro do limite de perda, escolhe o de menor perda
+		// (desempate por menor latência, preservando a ordem em empate exato).
+		if len(healthy) == 0 {
+			best := results[0]
+			for _, cand := range results[1:] {
+				if cand.Loss < best.Loss || (cand.Loss == best.Loss && cand.Latency < best.Latency) {
+					best = cand
+				}
+			}
+			res := best
+			return &res
+		}
+
+		// 2. Entre os gateways dentro do limite de perda, encontra a menor latência
+		// independente da ordem na lista.
+		fastest := healthy[0]
+		for _, cand := range healthy[1:] {
+			if cand.Latency < fastest.Latency {
+				fastest = cand
+			}
+		}
+
+		// 3. Usa lossLimit (%) como margem de tolerância de latência sobre o mais rápido:
+		// o primeiro gateway na ordem da lista cuja latência esteja dentro de
+		// fastest.Latency * (1 + lossLimit/100) vence (evita flapping entre links
+		// equivalentes e usa a ordem apenas como critério de desempate dentro da margem).
+		marginPct := lossLimit
+		if marginPct < 0 {
+			marginPct = 0
+		}
+		maxAllowedLat := fastest.Latency * (1.0 + marginPct/100.0)
+		for _, cand := range healthy {
+			if cand.Latency <= maxAllowedLat {
+				res := cand
+				return &res
+			}
+		}
+
+		res := fastest
 		return &res
 
 	default:

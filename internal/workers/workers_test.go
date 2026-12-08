@@ -27,6 +27,9 @@ type fakeUpd struct {
 }
 
 func (f *fakeUpd) GetCurrentGatewayFromXML() string { return f.xmlActive }
+func (f *fakeUpd) GetCurrentGroupGatewayFromXML(_ string) string {
+	return f.xmlActive
+}
 func (f *fakeUpd) UpdateDefaultGatewayPriorities(best string, _ []logic.GatewayResult) bool {
 	f.defCalls = append(f.defCalls, best)
 	f.xmlActive = best

@@ -687,6 +687,8 @@ class Status
 
     if (isset($cfg->OPNsense->Gateways->gateway_item)) {
       $gatewayItems = $cfg->OPNsense->Gateways->gateway_item;
+    } elseif (isset($cfg->gateways->gateway_item)) {
+      $gatewayItems = $cfg->gateways->gateway_item;
     } elseif (isset($cfg->Gateways->gateway_item)) {
       $gatewayItems = $cfg->Gateways->gateway_item;
     }
@@ -714,14 +716,26 @@ class Status
     if (isset($cfg->gateways->gateway_group)) {
       foreach ($cfg->gateways->gateway_group as $grp) {
         if ((string) $grp->name === $groupName) {
-          // O item vem no formato "gateway|tier", ex: "LINK_2_GW|1"
+          // Suporta OPNsense 26.7+ (<item>GW1,GW2</item> = Tier 1 em CSV)
+          // e formato legado (<item>GW|1</item>).
           if (isset($grp->item)) {
             foreach ($grp->item as $item) {
-              $itemStr = (string) $item;
-              $parts = explode('|', $itemStr);
-              if (count($parts) >= 2 && $parts[1] === '1') {
-                $activeGw = $parts[0];
-                break 2;
+              $itemStr = trim((string) $item);
+              if ($itemStr === '') {
+                continue;
+              }
+              if (strpos($itemStr, '|') !== false) {
+                $parts = explode('|', $itemStr);
+                if (count($parts) >= 2 && trim($parts[1]) === '1') {
+                  $activeGw = trim($parts[0]);
+                  break 2;
+                }
+              } else {
+                $names = array_filter(array_map('trim', explode(',', $itemStr)));
+                if (!empty($names)) {
+                  $activeGw = reset($names);
+                  break 2;
+                }
               }
             }
           }

@@ -62,4 +62,29 @@ func TestDatabaseManagerDefaultGroupAndMigration(t *testing.T) {
 	if defCnt != 2 || grpCnt != 1 {
 		t.Fatalf("expected 2 def & 1 grp rows, got %d & %d", defCnt, grpCnt)
 	}
+
+	defMap := m.GetAllDefStatuses()
+	if defMap["WAN_DHCP"] != "online" || defMap["STARLINK"] != "online" {
+		t.Fatalf("unexpected def statuses map: %+v", defMap)
+	}
+	grpMap := m.GetAllGrpStatuses("LINK1")
+	if grpMap["WAN1"] != "online" {
+		t.Fatalf("unexpected grp statuses map: %+v", grpMap)
+	}
+
+	if err := m.SaveWatchdogStatus(WatchdogStatusRecord{
+		TotalPFStates:  120,
+		TotalStale:     3,
+		TotalProtected: 2,
+		DryRun:         true,
+		FindingsJSON:   `[{"gateway_name":"WG_FIBRA_GW","stale_count":3}]`,
+		LastScan:       1700000000.5,
+	}); err != nil {
+		t.Fatalf("SaveWatchdogStatus failed: %v", err)
+	}
+
+	ws := m.GetWatchdogStatus()
+	if ws.TotalPFStates != 120 || ws.TotalStale != 3 || ws.TotalProtected != 2 || !ws.DryRun || ws.LastScan != 1700000000.5 {
+		t.Fatalf("unexpected WatchdogStatusRecord: %+v", ws)
+	}
 }

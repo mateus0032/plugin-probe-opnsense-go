@@ -28,11 +28,49 @@
         </div>
     </div>
 
-    <div id="groupsSection">
+    <div id="groupsSection" style="margin-bottom: 30px;">
         <h4><i class="fa fa-sitemap"></i> {{ lang._('Grupos de Gateway (Failover)') }}</h4>
         <div id="gatewayGroupsContainer" style="transition: opacity 0.5s;">
             <div class="panel panel-default table-responsive">
                 <div class="panel-body text-center text-muted"><i class="fa fa-spinner fa-spin"></i> Carregando...</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="watchdogSection" style="margin-bottom: 30px;">
+        <h4>
+            <i class="fa fa-shield"></i> {{ lang._('State Hygiene Watchdog') }}
+            <span id="watchdogModeBadge" class="label label-info" style="margin-left: 6px;">DRY-RUN</span>
+        </h4>
+        <div id="watchdogContainer" style="transition: opacity 0.5s;">
+            <div class="panel panel-default table-responsive">
+                <div class="panel-body text-center text-muted"><i class="fa fa-spinner fa-spin"></i> Aguardando varredura do PF...</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="symmetrySection" style="margin-bottom: 30px;">
+        <h4>
+            <i class="fa fa-check-square-o"></i> {{ lang._('Auditoria de Simetria (SNAT / reply-to / Pinning / Anti-Leak)') }}
+            <span id="symmetryOverallBadge" class="label label-default" style="margin-left: 6px;">--</span>
+            <button id="runSymmetryAuditBtn" class="btn btn-xs btn-default pull-right" title="{{ lang._('Executar auditoria agora') }}">
+                <i class="fa fa-search"></i> {{ lang._('Auditar Agora') }}
+            </button>
+        </h4>
+        <div id="symmetryContainer" style="transition: opacity 0.5s;">
+            <div class="panel panel-default table-responsive">
+                <div class="panel-body text-center text-muted"><i class="fa fa-spinner fa-spin"></i> Aguardando auditoria de simetria...</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="killHistorySection">
+        <h4>
+            <i class="fa fa-history"></i> {{ lang._('Histórico Recente de Limpeza de Estados (State Hygiene)') }}
+        </h4>
+        <div id="killHistoryContainer" style="transition: opacity 0.5s;">
+            <div class="panel panel-default table-responsive">
+                <div class="panel-body text-center text-muted"><i class="fa fa-spinner fa-spin"></i> Carregando histórico...</div>
             </div>
         </div>
     </div>
@@ -152,6 +190,136 @@
             });
         }
 
+        function escapeHtml(text) {
+            return $('<div>').text(text == null ? '' : String(text)).html();
+        }
+
+        function renderWatchdog(data) {
+            if (!data || !data.last_scan) {
+                $('#watchdogContainer').html('<div class="panel panel-default"><div class="panel-body text-muted">Nenhuma varredura do PF registrada ainda.</div></div>');
+                return;
+            }
+
+            if (data.dry_run) {
+                $('#watchdogModeBadge').removeClass('label-warning').addClass('label-info').text('DRY-RUN (Observação)');
+            } else {
+                $('#watchdogModeBadge').removeClass('label-info').addClass('label-warning').text('ATIVO');
+            }
+
+            var staleClass = (data.total_stale > 0) ? 'label-danger' : 'label-success';
+            var lastDate = new Date(data.last_scan * 1000).toLocaleTimeString();
+
+            var html = '<div class="panel panel-default">';
+            html += '<div class="panel-body">';
+            html += '<span style="margin-right: 15px;"><strong>Stale States Detectados:</strong> <span class="label ' + staleClass + '">' + data.total_stale + '</span></span>';
+            html += '<span style="margin-right: 15px;"><strong>Protegidos (Whitelist):</strong> <span class="label label-default">' + data.total_protected + '</span></span>';
+            html += '<span style="margin-right: 15px;"><strong>Estados PF Analisados:</strong> ' + data.total_pf_states + '</span>';
+            html += '<span class="text-muted pull-right"><i class="fa fa-clock-o"></i> Última varredura: ' + escapeHtml(lastDate) + '</span>';
+
+            if (data.findings && data.findings.length > 0) {
+                html += '<div class="table-responsive" style="margin-top: 12px;"><table class="table table-striped table-condensed">';
+                html += '<thead><tr><th>Domínio</th><th>Gateway</th><th>Interface</th><th>Motivo</th><th>Stale</th><th>Protegidos</th></tr></thead><tbody>';
+                data.findings.forEach(function (f) {
+                    html += '<tr>';
+                    html += '<td>' + escapeHtml(f.group_id) + '</td>';
+                    html += '<td><strong>' + escapeHtml(f.gateway_name) + '</strong></td>';
+                    html += '<td><code>' + escapeHtml(f.interface) + '</code></td>';
+                    html += '<td>' + escapeHtml(f.reason) + '</td>';
+                    html += '<td><span class="label label-danger">' + (f.stale_count || 0) + '</span></td>';
+                    html += '<td>' + (f.protected_count || 0) + '</td>';
+                    html += '</tr>';
+                });
+                html += '</tbody></table></div>';
+            }
+
+            html += '</div></div>';
+            $('#watchdogContainer').html(html);
+        }
+
+        function renderSymmetry(data) {
+            if (!data || !data.last_audit) {
+                $('#symmetryContainer').html('<div class="panel panel-default"><div class="panel-body text-muted">Nenhuma auditoria de simetria registrada ainda. Clique em "Auditar Agora" para executar.</div></div>');
+                return;
+            }
+
+            var overall = (data.overall_status || 'OK').toUpperCase();
+            var badgeClass = 'label-success';
+            if (overall === 'ERROR') badgeClass = 'label-danger';
+            else if (overall === 'WARN') badgeClass = 'label-warning';
+            $('#symmetryOverallBadge').removeClass('label-default label-success label-warning label-danger').addClass(badgeClass).text(overall);
+
+            var lastDate = new Date(data.last_audit * 1000).toLocaleTimeString();
+            var html = '<div class="panel panel-default">';
+            html += '<div class="panel-body">';
+            html += '<span style="margin-right: 15px;"><strong>OK:</strong> <span class="label label-success">' + (data.ok_count || 0) + '</span></span>';
+            html += '<span style="margin-right: 15px;"><strong>Avisos:</strong> <span class="label label-warning">' + (data.warn_count || 0) + '</span></span>';
+            html += '<span style="margin-right: 15px;"><strong>Erros:</strong> <span class="label label-danger">' + (data.error_count || 0) + '</span></span>';
+            html += '<span class="text-muted pull-right"><i class="fa fa-clock-o"></i> Última auditoria: ' + escapeHtml(lastDate) + '</span>';
+
+            if (data.checks && data.checks.length > 0) {
+                html += '<div class="table-responsive" style="margin-top: 12px;"><table class="table table-striped table-condensed">';
+                html += '<thead><tr><th style="width: 28%;">Verificação</th><th style="width: 10%;">Status</th><th>Resumo / Detalhes</th></tr></thead><tbody>';
+                data.checks.forEach(function (c) {
+                    var st = (c.status || 'OK').toUpperCase();
+                    var stCls = 'label-success';
+                    if (st === 'ERROR') stCls = 'label-danger';
+                    else if (st === 'WARN') stCls = 'label-warning';
+
+                    var detailHtml = '<div>' + escapeHtml(c.summary) + '</div>';
+                    if (c.details && c.details.length > 0) {
+                        detailHtml += '<ul style="margin: 4px 0 0 18px; padding: 0; font-size: 12px;">';
+                        c.details.forEach(function (d) {
+                            detailHtml += '<li>' + escapeHtml(d) + '</li>';
+                        });
+                        detailHtml += '</ul>';
+                    }
+
+                    html += '<tr>';
+                    html += '<td><strong>' + escapeHtml(c.name || c.id) + '</strong></td>';
+                    html += '<td><span class="label ' + stCls + '">' + escapeHtml(st) + '</span></td>';
+                    html += '<td>' + detailHtml + '</td>';
+                    html += '</tr>';
+                });
+                html += '</tbody></table></div>';
+            }
+
+            html += '</div></div>';
+            $('#symmetryContainer').html(html);
+        }
+
+        function renderKillHistory(rows) {
+            if (!rows || rows.length === 0) {
+                $('#killHistoryContainer').html('<div class="panel panel-default"><div class="panel-body text-muted">Nenhum evento de limpeza (ou dry-run) registrado recentemente.</div></div>');
+                return;
+            }
+
+            var html = '<div class="panel panel-default"><div class="table-responsive"><table class="table table-striped table-condensed">';
+            html += '<thead><tr><th>Data/Hora</th><th>Domínio</th><th>Túnel / Interface</th><th>Motivo</th><th>Modo</th><th>Estados</th><th>Protegidos</th></tr></thead><tbody>';
+
+            rows.forEach(function (r) {
+                var ts = r.timestamp ? new Date(r.timestamp * 1000).toLocaleString() : '--';
+                var modeBadge = r.dry_run
+                    ? '<span class="label label-info">DRY-RUN</span>'
+                    : (r.bulk_fallback ? '<span class="label label-warning">BULK</span>' : '<span class="label label-danger">KILL</span>');
+                var countText = r.dry_run
+                    ? (r.matched || 0) + ' elegível(is)'
+                    : (r.killed || 0) + ' / ' + (r.matched || 0) + ' encerrado(s)';
+
+                html += '<tr>';
+                html += '<td>' + escapeHtml(ts) + '</td>';
+                html += '<td>' + escapeHtml(r.group_id) + '</td>';
+                html += '<td><strong>' + escapeHtml(r.gateway_name) + '</strong> <code>' + escapeHtml(r.interface) + '</code></td>';
+                html += '<td>' + escapeHtml(r.reason) + ' <small class="text-muted">(' + escapeHtml(r.policy) + ')</small></td>';
+                html += '<td>' + modeBadge + '</td>';
+                html += '<td>' + escapeHtml(countText) + '</td>';
+                html += '<td>' + (r.protected || 0) + '</td>';
+                html += '</tr>';
+            });
+
+            html += '</tbody></table></div></div>';
+            $('#killHistoryContainer').html(html);
+        }
+
         function loadData() {
             $.get("/api/probelink/status/getgroups", function (res) {
                 var groups = res.data;
@@ -182,6 +350,24 @@
                     $('#defaultLinkContainer').html(buildMonitorTable('Default Link', info, true));
                 }
             });
+
+            $.get("/api/probelink/status/getwatchdog", function (res) {
+                if (res && res.success) {
+                    renderWatchdog(res.data);
+                }
+            });
+
+            $.get("/api/probelink/status/getsymmetry", function (res) {
+                if (res && res.success) {
+                    renderSymmetry(res.data);
+                }
+            });
+
+            $.get("/api/probelink/status/getkillhistory?limit=20", function (res) {
+                if (res && res.success) {
+                    renderKillHistory(res.data);
+                }
+            });
         }
 
         $(document).ready(function () {
@@ -197,6 +383,19 @@
             $('#refreshBtn').click(function () {
                 loadServiceStatus(); // Atualiza status
                 loadData(); // Força atualização dos dados
+            });
+
+            // Auditoria de simetria sob demanda
+            $('#runSymmetryAuditBtn').click(function () {
+                var btn = $(this);
+                btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Auditando...');
+                $.post('/api/probelink/status/runsymmetryaudit', {}, function (res) {
+                    if (res && res.success && res.data) {
+                        renderSymmetry(res.data);
+                    }
+                }).always(function () {
+                    btn.prop('disabled', false).html('<i class="fa fa-search"></i> Auditar Agora');
+                });
             });
 
             // AÇÃO DO BOTÃO DE STATUS (LIGAR/DESLIGAR)

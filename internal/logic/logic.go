@@ -10,7 +10,10 @@ import (
 	"github.com/mateus0032/probelink-opnsense-go/internal/config"
 )
 
-const MargemPercentual = 10.0
+const (
+	MargemPercentual = 10.0 // margem percentual mínima (10%) para troca por latência
+	MinLatencyDiffMs = 10.0 // piso absoluto mínimo (10 ms) contra flapping em links próximos (ex: 3ms vs 4ms, 10ms vs 15ms)
+)
 
 // GatewayResult representa a medição suavizada de um gateway num ciclo.
 type GatewayResult struct {
@@ -101,15 +104,14 @@ func PickBest(results []GatewayResult, strategy string, lossLimit, latLimit floa
 			}
 		}
 
-		// 3. Usa lossLimit (%) como margem de tolerância de latência sobre o mais rápido:
-		// o primeiro gateway na ordem da lista cuja latência esteja dentro de
-		// fastest.Latency * (1 + lossLimit/100) vence (evita flapping entre links
-		// equivalentes e usa a ordem apenas como critério de desempate dentro da margem).
-		marginPct := lossLimit
-		if marginPct < 0 {
-			marginPct = 0
-		}
-		maxAllowedLat := fastest.Latency * (1.0 + marginPct/100.0)
+		// 3. Margem híbrida (10% + piso absoluto de 10 ms) sobre o mais rápido:
+		// o primeiro gateway na ordem de prioridade cuja latência esteja dentro de
+		// fastest.Latency + max(fastest.Latency * 10%, 10 ms) vence.
+		// Evita flapping em links rápidos e próximos (3ms vs 4ms, 10ms vs 15ms)
+		// e preserva a ordem de prioridade em empates ou variações irrelevantes.
+		pctMargin := fastest.Latency * (MargemPercentual / 100.0)
+		tolerance := math.Max(pctMargin, MinLatencyDiffMs)
+		maxAllowedLat := fastest.Latency + tolerance
 		for _, cand := range healthy {
 			if cand.Latency <= maxAllowedLat {
 				res := cand

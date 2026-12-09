@@ -10,6 +10,56 @@ import (
 
 const Version = "1.0.0-opnsense-go"
 
+// StateHygieneConfig armazena os parâmetros de detecção/limpeza de stale states.
+type StateHygieneConfig struct {
+	Enabled             bool     `json:"enabled"`
+	DryRun              bool     `json:"dry_run"`
+	OnlyTunnelIfaces    bool     `json:"only_tunnel_ifaces"` // atua apenas em interfaces de túnel (wg*/ovpnc*/ipsec*), nunca em WAN física
+	KillOnFailover      bool     `json:"kill_on_failover"`
+	FailbackHoldDownSec int      `json:"failback_hold_down_sec"`
+	FailbackDrainMode   string   `json:"failback_drain_mode"`
+	KillCooldownSec     int      `json:"kill_cooldown_sec"`
+	WatchdogIntervalSec int      `json:"watchdog_interval_sec"`
+	WatchdogAutoClean   bool     `json:"watchdog_auto_clean"`
+	ProtectedPorts      []uint16 `json:"protected_ports"`
+}
+
+// DefaultStateHygieneConfig retorna a configuração segura padrão (dry_run=true, only_tunnel_ifaces=true).
+func DefaultStateHygieneConfig() StateHygieneConfig {
+	return StateHygieneConfig{
+		Enabled:             true,
+		DryRun:              true,
+		OnlyTunnelIfaces:    true,
+		KillOnFailover:      true,
+		FailbackHoldDownSec: 90,
+		FailbackDrainMode:   "udp_only",
+		KillCooldownSec:     15,
+		WatchdogIntervalSec: 30,
+		WatchdogAutoClean:   false,
+		ProtectedPorts:      []uint16{51820, 51821},
+	}
+}
+
+// SymmetryAuditConfig armazena os parâmetros da auditoria automática de simetria.
+type SymmetryAuditConfig struct {
+	Enabled            bool     `json:"enabled"`
+	IntervalSec        int      `json:"interval_sec"`
+	OnlyGatewayTunnels bool     `json:"only_gateway_tunnels"` // ignora túneis road-warrior sem gateway configurado
+	IgnoredInterfaces  []string `json:"ignored_interfaces"`   // interfaces wgX a ignorar explicitamente (ex: ["wg0"])
+	IgnoredSNATSubnets []string `json:"ignored_snat_subnets"` // CIDRs, interfaces ou nomes de VLANs fora do SNAT (ex: ["192.168.50.0/24", "vlan50", "GUEST"])
+}
+
+// DefaultSymmetryAuditConfig retorna o padrão da auditoria de simetria (habilitada, a cada 5 min).
+func DefaultSymmetryAuditConfig() SymmetryAuditConfig {
+	return SymmetryAuditConfig{
+		Enabled:            true,
+		IntervalSec:        300,
+		OnlyGatewayTunnels: true,
+		IgnoredInterfaces:  []string{},
+		IgnoredSNATSubnets: []string{},
+	}
+}
+
 // ProbeLinkConfig armazena parâmetros globais do daemon no OPNsense.
 type ProbeLinkConfig struct {
 	DBPath               string
@@ -22,6 +72,8 @@ type ProbeLinkConfig struct {
 	CheckIntervalDefault time.Duration
 	FailCountDefault     int
 	HistoryRetentionDays int
+	StateHygiene         StateHygieneConfig
+	SymmetryAudit        SymmetryAuditConfig
 }
 
 // DefaultConfig retorna a configuração padrão para OPNsense.
@@ -37,6 +89,8 @@ func DefaultConfig() ProbeLinkConfig {
 		CheckIntervalDefault: 3 * time.Second,
 		FailCountDefault:     3,
 		HistoryRetentionDays: 2,
+		StateHygiene:         DefaultStateHygieneConfig(),
+		SymmetryAudit:        DefaultSymmetryAuditConfig(),
 	}
 }
 

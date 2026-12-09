@@ -204,14 +204,24 @@ func (e *Engine) Close() {
 	}
 }
 
-// InvalidateInterfaceCache força releitura imediata do estado das interfaces e recria
-// sockets ICMP (chamado em milissegundos pelo listener PF_ROUTE no FreeBSD).
-func (e *Engine) InvalidateInterfaceCache() {
+// InvalidateInterfaceCache força releitura imediata do estado das interfaces.
+// Se iface for informado, reinicia apenas o socket ICMP daquela interface,
+// sem interromper sondagens em andamento nos demais links saudáveis.
+func (e *Engine) InvalidateInterfaceCache(ifaces ...string) {
 	e.mu.Lock()
 	e.ifTime = time.Time{}
+	var ipsToReset []string
+	for _, ifn := range ifaces {
+		if info, ok := e.ifInfo[ifn]; ok && info.IP != "" {
+			ipsToReset = append(ipsToReset, info.IP)
+		}
+	}
 	e.mu.Unlock()
+
 	if e.icmpPool != nil {
-		e.icmpPool.resetAll()
+		for _, ip := range ipsToReset {
+			e.icmpPool.resetIP(ip)
+		}
 	}
 }
 

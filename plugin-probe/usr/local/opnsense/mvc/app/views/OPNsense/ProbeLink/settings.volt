@@ -275,6 +275,118 @@
     </div>
   </div>
 
+  <div class="panel panel-warning" style="margin-top: 20px;">
+    <div class="panel-heading">
+      <h3 class="panel-title"><i class="fa fa-shield"></i> {{ lang._('State Hygiene (Limpeza Cirúrgica de Stale States) & Auditoria de Simetria') }}</h3>
+    </div>
+    <div class="panel-body">
+      <div class="row">
+        <div class="col-md-3">
+          <div class="checkbox">
+            <label>
+              <input type="checkbox" id="shEnabled" checked>
+              <strong>{{ lang._('Habilitar State Hygiene') }}</strong>
+            </label>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="checkbox">
+            <label>
+              <input type="checkbox" id="shDryRun" checked>
+              <strong>{{ lang._('Modo Dry-Run (Observação)') }}</strong>
+            </label>
+          </div>
+          <small class="text-muted">{{ lang._('Loga sem executar pfctl -k.') }}</small>
+        </div>
+        <div class="col-md-3">
+          <div class="checkbox">
+            <label>
+              <input type="checkbox" id="shKillOnFailover" checked>
+              <strong>{{ lang._('Failover Kill Cirúrgico') }}</strong>
+            </label>
+          </div>
+          <small class="text-muted">{{ lang._('Encerra sessões presas no túnel degradado/caído.') }}</small>
+        </div>
+        <div class="col-md-3">
+          <div class="checkbox">
+            <label>
+              <input type="checkbox" id="shWatchdogAutoClean">
+              <strong>{{ lang._('Watchdog Auto-Clean') }}</strong>
+            </label>
+          </div>
+          <small class="text-muted">{{ lang._('Permite ao Watchdog encerrar stale states.') }}</small>
+        </div>
+      </div>
+      <hr>
+      <div class="row">
+        <div class="col-md-3">
+          <label>{{ lang._('Failback Drain Mode') }}</label>
+          <select class="form-control" id="shFailbackDrainMode">
+            <option value="udp_only">UDP Only (VoIP/SIP/RTP — Recomendado)</option>
+            <option value="all">TCP + UDP (Todos)</option>
+            <option value="none">Desativado (None)</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label>{{ lang._('Hold-Down (s)') }}</label>
+          <input type="number" class="form-control" id="shHoldDownSec" value="90" min="10">
+        </div>
+        <div class="col-md-2">
+          <label>{{ lang._('Cooldown Kill (s)') }}</label>
+          <input type="number" class="form-control" id="shCooldownSec" value="15" min="5">
+        </div>
+        <div class="col-md-2">
+          <label>{{ lang._('Watchdog (s)') }}</label>
+          <input type="number" class="form-control" id="shWatchdogIntervalSec" value="30" min="10">
+        </div>
+        <div class="col-md-3">
+          <label>{{ lang._('Portas Protegidas (CSV)') }}</label>
+          <input type="text" class="form-control" id="shProtectedPorts" value="51820,51821" placeholder="51820,51821">
+        </div>
+      </div>
+      <hr>
+      <div class="row">
+        <div class="col-md-3">
+          <div class="checkbox" style="margin-top: 25px;">
+            <label>
+              <input type="checkbox" id="symEnabled" checked>
+              <strong>{{ lang._('Auditoria de Simetria') }}</strong>
+            </label>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="checkbox" style="margin-top: 25px;">
+            <label>
+              <input type="checkbox" id="symOnlyGatewayTunnels" checked>
+              <strong>{{ lang._('Apenas Túneis com Gateway') }}</strong>
+            </label>
+          </div>
+          <small class="text-muted">{{ lang._('Ignora road-warriors (celular/PC).') }}</small>
+        </div>
+        <div class="col-md-2">
+          <label>{{ lang._('Intervalo (s)') }}</label>
+          <input type="number" class="form-control" id="symIntervalSec" value="300" min="30">
+        </div>
+        <div class="col-md-4">
+          <label>{{ lang._('Ignorar Interfaces WG (CSV)') }}</label>
+          <input type="text" class="form-control" id="symIgnoredInterfaces" placeholder="wg0,wg4">
+        </div>
+      </div>
+      <div class="row" style="margin-top: 12px;">
+        <div class="col-md-8">
+          <label>{{ lang._('Ignorar Redes / VLANs no SNAT (CSV)') }}</label>
+          <input type="text" class="form-control" id="symIgnoredSNATSubnets" placeholder="192.168.50.0/24,vlan50,VLAN_GUEST">
+          <small class="text-muted">{{ lang._('Aceita CIDR, interface física ou nome da VLAN que propositalmente não vai para o SNAT dos túneis.') }}</small>
+        </div>
+        <div class="col-md-4 text-right" style="margin-top: 24px;">
+          <button type="button" class="btn btn-warning" id="saveStateHygieneBtn">
+            <i class="fa fa-save"></i> {{ lang._('Salvar State Hygiene & Simetria') }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="msgContainer" style="margin-top: 20px;"></div>
 
   <script>
@@ -583,6 +695,90 @@
             window.location.href = '/ui/probelink/settings';
           });
         }
+      });
+
+      // Carregar configurações de State Hygiene & Simetria
+      $.get('/api/probelink/status/getstatehygiene', function (res) {
+        if (!res || !res.success || !res.data) return;
+        var sh = res.data.state_hygiene || {};
+        var sym = res.data.symmetry_audit || {};
+
+        $('#shEnabled').prop('checked', sh.enabled !== false);
+        $('#shDryRun').prop('checked', sh.dry_run !== false);
+        $('#shKillOnFailover').prop('checked', sh.kill_on_failover !== false);
+        $('#shWatchdogAutoClean').prop('checked', !!sh.watchdog_auto_clean);
+        $('#shFailbackDrainMode').val(sh.failback_drain_mode || 'udp_only');
+        $('#shHoldDownSec').val(sh.failback_hold_down_sec || 90);
+        $('#shCooldownSec').val(sh.kill_cooldown_sec || 15);
+        $('#shWatchdogIntervalSec').val(sh.watchdog_interval_sec || 30);
+        if (Array.isArray(sh.protected_ports)) {
+          $('#shProtectedPorts').val(sh.protected_ports.join(','));
+        }
+
+        $('#symEnabled').prop('checked', sym.enabled !== false);
+        $('#symOnlyGatewayTunnels').prop('checked', sym.only_gateway_tunnels !== false);
+        $('#symIntervalSec').val(sym.interval_sec || 300);
+        if (Array.isArray(sym.ignored_interfaces)) {
+          $('#symIgnoredInterfaces').val(sym.ignored_interfaces.join(','));
+        }
+        if (Array.isArray(sym.ignored_snat_subnets)) {
+          $('#symIgnoredSNATSubnets').val(sym.ignored_snat_subnets.join(','));
+        }
+      });
+
+      // Salvar State Hygiene & Simetria
+      $('#saveStateHygieneBtn').click(function () {
+        var portsRaw = ($('#shProtectedPorts').val() || '').split(',');
+        var ports = [];
+        portsRaw.forEach(function (p) {
+          var n = parseInt(p.trim(), 10);
+          if (!isNaN(n) && n > 0 && n <= 65535) ports.push(n);
+        });
+
+        var shPayload = {
+          enabled: $('#shEnabled').is(':checked'),
+          dry_run: $('#shDryRun').is(':checked'),
+          kill_on_failover: $('#shKillOnFailover').is(':checked'),
+          failback_hold_down_sec: parseInt($('#shHoldDownSec').val(), 10) || 90,
+          failback_drain_mode: $('#shFailbackDrainMode').val() || 'udp_only',
+          kill_cooldown_sec: parseInt($('#shCooldownSec').val(), 10) || 15,
+          watchdog_interval_sec: parseInt($('#shWatchdogIntervalSec').val(), 10) || 30,
+          watchdog_auto_clean: $('#shWatchdogAutoClean').is(':checked'),
+          protected_ports: ports
+        };
+
+        var ignoredRaw = ($('#symIgnoredInterfaces').val() || '').split(',');
+        var ignoredIfs = [];
+        ignoredRaw.forEach(function (item) {
+          var s = item.trim();
+          if (s) ignoredIfs.push(s);
+        });
+
+        var ignoredSNATRaw = ($('#symIgnoredSNATSubnets').val() || '').split(',');
+        var ignoredSNAT = [];
+        ignoredSNATRaw.forEach(function (item) {
+          var s = item.trim();
+          if (s) ignoredSNAT.push(s);
+        });
+
+        var symPayload = {
+          enabled: $('#symEnabled').is(':checked'),
+          only_gateway_tunnels: $('#symOnlyGatewayTunnels').is(':checked'),
+          interval_sec: parseInt($('#symIntervalSec').val(), 10) || 300,
+          ignored_interfaces: ignoredIfs,
+          ignored_snat_subnets: ignoredSNAT
+        };
+
+        $.post('/api/probelink/status/savestatehygiene', {
+          state_hygiene: JSON.stringify(shPayload),
+          symmetry_audit: JSON.stringify(symPayload)
+        }, function (data) {
+          if (data && data.status === 'ok') {
+            $('#msgContainer').html('<div class="alert alert-success">Configurações de State Hygiene & Simetria salvas! O daemon aplicará automaticamente.</div>');
+          } else {
+            $('#msgContainer').html('<div class="alert alert-danger">Erro ao salvar: ' + ((data && data.message) || 'desconhecido') + '</div>');
+          }
+        });
       });
     });
   </script>

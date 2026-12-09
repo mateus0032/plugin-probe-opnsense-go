@@ -77,6 +77,9 @@ class Status
     // autoincrement de uma tabela de config que deixou de existir.
     $db->exec("CREATE TABLE IF NOT EXISTS grp_status (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT, gateway_name TEXT, interface TEXT, loss REAL, latency REAL, status TEXT, details TEXT, last_update REAL, UNIQUE(group_id, gateway_name));");
     $db->exec("CREATE TABLE IF NOT EXISTS grp_state (group_id TEXT PRIMARY KEY, current_gateway TEXT, pending_gateway TEXT, pending_count INTEGER DEFAULT 0, last_run REAL DEFAULT 0);");
+    $db->exec("CREATE TABLE IF NOT EXISTS watchdog_status (id INTEGER PRIMARY KEY CHECK (id = 1), total_pf_states INTEGER DEFAULT 0, total_stale INTEGER DEFAULT 0, total_protected INTEGER DEFAULT 0, dry_run INTEGER DEFAULT 1, findings_json TEXT DEFAULT '[]', last_scan REAL DEFAULT 0);");
+    $db->exec("CREATE TABLE IF NOT EXISTS symmetry_audit_status (id INTEGER PRIMARY KEY CHECK (id = 1), overall_status TEXT DEFAULT 'OK', error_count INTEGER DEFAULT 0, warn_count INTEGER DEFAULT 0, ok_count INTEGER DEFAULT 0, checks_json TEXT DEFAULT '[]', last_audit REAL DEFAULT 0);");
+    $db->exec("CREATE TABLE IF NOT EXISTS state_kill_history (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp REAL, group_id TEXT, gateway_name TEXT, interface TEXT, reason TEXT, policy TEXT, dry_run INTEGER DEFAULT 1, bulk_fallback INTEGER DEFAULT 0, matched INTEGER DEFAULT 0, killed INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, protected INTEGER DEFAULT 0, samples_json TEXT DEFAULT '[]');");
   }
 
   // --- MIGRAÇÃO ONE-SHOT (SQLite legado -> config.xml) ---
@@ -833,5 +836,262 @@ class Status
     } catch (\Exception $e) {
       return ['success' => false, 'error' => $e->getMessage()];
     }
+  }
+
+  /**
+   * Retorna o último snapshot do Watchdog de State Hygiene (modo observação/dry-run).
+   */
+  public static function getWatchdogStatus(): array
+  {
+    $default = [
+      'total_pf_states' => 0,
+      'total_stale' => 0,
+      'total_protected' => 0,
+      'dry_run' => true,
+      'findings' => [],
+      'last_scan' => 0,
+    ];
+
+    $db = self::getDB();
+    if (!$db) {
+      return $default;
+    }
+
+    try {
+      $row = $db->querySingle(
+        "SELECT total_pf_states, total_stale, total_protected, dry_run, findings_json, last_scan FROM watchdog_status WHERE id = 1",
+        true
+      );
+      if (!$row) {
+        return $default;
+      }
+      $findings = json_decode($row['findings_json'] ?? '[]', true);
+      if (!is_array($findings)) {
+        $findings = [];
+      }
+      return [
+        'total_pf_states' => intval($row['total_pf_states'] ?? 0),
+        'total_stale' => intval($row['total_stale'] ?? 0),
+        'total_protected' => intval($row['total_protected'] ?? 0),
+        'dry_run' => intval($row['dry_run'] ?? 1) !== 0,
+        'findings' => $findings,
+        'last_scan' => floatval($row['last_scan'] ?? 0),
+      ];
+    } catch (\Exception $e) {
+      return $default;
+    }
+  }
+
+  /**
+   * Retorna o último relatório da Auditoria Automática de Simetria.
+   */
+  public static function getSymmetryAudit(): array
+  {
+    $default = [
+      'overall_status' => 'OK',
+      'error_count' => 0,
+      'warn_count' => 0,
+      'ok_count' => 0,
+      'checks' => [],
+      'last_audit' => 0,
+    ];
+
+    $db = self::getDB();
+    if (!$db) {
+      return $default;
+    }
+
+    try {
+      $row = $db->querySingle(
+        "SELECT overall_status, error_count, warn_count, ok_count, checks_json, last_audit FROM symmetry_audit_status WHERE id = 1",
+        true
+      );
+      if (!$row) {
+        return $default;
+      }
+      $checks = json_decode($row['checks_json'] ?? '[]', true);
+      if (!is_array($checks)) {
+        $checks = [];
+      }
+      return [
+        'overall_status' => $row['overall_status'] ?? 'OK',
+        'error_count' => intval($row['error_count'] ?? 0),
+        'warn_count' => intval($row['warn_count'] ?? 0),
+        'ok_count' => intval($row['ok_count'] ?? 0),
+        'checks' => $checks,
+        'last_audit' => floatval($row['last_audit'] ?? 0),
+      ];
+    } catch (\Exception $e) {
+      return $default;
+    }
+  }
+
+  /**
+   * Carrega configurações de State Hygiene e Auditoria de Simetria do config.xml.
+   */
+  public static function loadStateHygieneSettings(): array
+  {
+    $defaultSH = [
+      'enabled' => true,
+      'dry_run' => true,
+      'only_tunnel_ifaces' => true,
+      'kill_on_failover' => true,
+      'failback_hold_down_sec' => 90,
+      'failback_drain_mode' => 'udp_only',
+      'kill_cooldown_sec' => 15,
+      'watchdog_interval_sec' => 30,
+      'watchdog_auto_clean' => false,
+      'protected_ports' => [51820, 51821],
+    ];
+    $defaultSym = [
+      'enabled' => true,
+      'interval_sec' => 300,
+      'only_gateway_tunnels' => true,
+      'ignored_interfaces' => [],
+      'ignored_snat_subnets' => [],
+    ];
+
+    try {
+      $mdl = new General();
+      $shRaw = trim((string) $mdl->state_hygiene_json);
+      if ($shRaw !== '' && $shRaw !== '{}') {
+        $parsed = json_decode($shRaw, true);
+        if (is_array($parsed)) {
+          $defaultSH = array_merge($defaultSH, $parsed);
+        }
+      }
+      $symRaw = trim((string) $mdl->symmetry_audit_json);
+      if ($symRaw !== '' && $symRaw !== '{}') {
+        $parsed = json_decode($symRaw, true);
+        if (is_array($parsed)) {
+          $defaultSym = array_merge($defaultSym, $parsed);
+        }
+      }
+    } catch (\Exception $e) {
+      // mantém defaults
+    }
+
+    return [
+      'state_hygiene' => $defaultSH,
+      'symmetry_audit' => $defaultSym,
+    ];
+  }
+
+  /**
+   * Salva configurações de State Hygiene e Auditoria de Simetria no config.xml (Model General).
+   */
+  public static function saveStateHygieneSettings(array $sh, array $sym): array
+  {
+    $ports = [];
+    if (isset($sh['protected_ports']) && is_array($sh['protected_ports'])) {
+      foreach ($sh['protected_ports'] as $p) {
+        $pi = intval($p);
+        if ($pi > 0 && $pi <= 65535) {
+          $ports[] = $pi;
+        }
+      }
+    }
+
+    $drainMode = strtolower(trim((string) ($sh['failback_drain_mode'] ?? 'udp_only')));
+    if (!in_array($drainMode, ['none', 'udp_only', 'all'], true)) {
+      $drainMode = 'udp_only';
+    }
+
+    $cleanSH = [
+      'enabled' => !empty($sh['enabled']),
+      'dry_run' => !empty($sh['dry_run']),
+      'only_tunnel_ifaces' => array_key_exists('only_tunnel_ifaces', $sh) ? !empty($sh['only_tunnel_ifaces']) : true,
+      'kill_on_failover' => !empty($sh['kill_on_failover']),
+      'failback_hold_down_sec' => max(10, intval($sh['failback_hold_down_sec'] ?? 90)),
+      'failback_drain_mode' => $drainMode,
+      'kill_cooldown_sec' => max(5, intval($sh['kill_cooldown_sec'] ?? 15)),
+      'watchdog_interval_sec' => max(10, intval($sh['watchdog_interval_sec'] ?? 30)),
+      'watchdog_auto_clean' => !empty($sh['watchdog_auto_clean']),
+      'protected_ports' => $ports,
+    ];
+
+    $ignored = [];
+    if (isset($sym['ignored_interfaces']) && is_array($sym['ignored_interfaces'])) {
+      foreach ($sym['ignored_interfaces'] as $ifn) {
+        $s = trim((string) $ifn);
+        if ($s !== '') {
+          $ignored[] = $s;
+        }
+      }
+    }
+
+    $ignoredSNAT = [];
+    if (isset($sym['ignored_snat_subnets']) && is_array($sym['ignored_snat_subnets'])) {
+      foreach ($sym['ignored_snat_subnets'] as $net) {
+        $s = trim((string) $net);
+        if ($s !== '') {
+          $ignoredSNAT[] = $s;
+        }
+      }
+    }
+
+    $cleanSym = [
+      'enabled' => !empty($sym['enabled']),
+      'interval_sec' => max(30, intval($sym['interval_sec'] ?? 300)),
+      'only_gateway_tunnels' => !empty($sym['only_gateway_tunnels']),
+      'ignored_interfaces' => $ignored,
+      'ignored_snat_subnets' => $ignoredSNAT,
+    ];
+
+    $mdl = new General();
+    $mdl->state_hygiene_json = json_encode($cleanSH);
+    $mdl->symmetry_audit_json = json_encode($cleanSym);
+    $mdl->serializeToConfig();
+    Config::getInstance()->save();
+
+    return [
+      'state_hygiene' => $cleanSH,
+      'symmetry_audit' => $cleanSym,
+    ];
+  }
+
+  /**
+   * Retorna o histórico recente de kills cirúrgicos (e dry-run) de estados do pf.
+   */
+  public static function getRecentStateKills(int $limit = 30): array
+  {
+    $db = self::getDB();
+    if (!$db) {
+      return [];
+    }
+    $limit = max(1, min(200, $limit));
+    $rows = [];
+    try {
+      $res = $db->query(
+        "SELECT timestamp, group_id, gateway_name, interface, reason, policy, dry_run, bulk_fallback, matched, killed, failed, protected, samples_json
+         FROM state_kill_history ORDER BY timestamp DESC, id DESC LIMIT {$limit}"
+      );
+      if ($res) {
+        while ($row = $res->fetchArray(SQLITE3_ASSOC)) {
+          $samples = json_decode($row['samples_json'] ?? '[]', true);
+          if (!is_array($samples)) {
+            $samples = [];
+          }
+          $rows[] = [
+            'timestamp' => floatval($row['timestamp'] ?? 0),
+            'group_id' => $row['group_id'] ?? '',
+            'gateway_name' => $row['gateway_name'] ?? '',
+            'interface' => $row['interface'] ?? '',
+            'reason' => $row['reason'] ?? '',
+            'policy' => $row['policy'] ?? '',
+            'dry_run' => intval($row['dry_run'] ?? 1) !== 0,
+            'bulk_fallback' => intval($row['bulk_fallback'] ?? 0) !== 0,
+            'matched' => intval($row['matched'] ?? 0),
+            'killed' => intval($row['killed'] ?? 0),
+            'failed' => intval($row['failed'] ?? 0),
+            'protected' => intval($row['protected'] ?? 0),
+            'samples' => $samples,
+          ];
+        }
+      }
+    } catch (\Exception $e) {
+      return [];
+    }
+    return $rows;
   }
 }

@@ -134,6 +134,18 @@ func (p *icmpSocketPool) get(bindAddr string) (*persistentICMPSocket, error) {
 	return s, nil
 }
 
+func (p *icmpSocketPool) resetIP(bindAddr string) {
+	if bindAddr == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s, ok := p.sockets[bindAddr]; ok {
+		s.Close()
+		delete(p.sockets, bindAddr)
+	}
+}
+
 func (p *icmpSocketPool) resetAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()

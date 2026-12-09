@@ -19,8 +19,10 @@ import (
 type opnsenseConfigXML struct {
 	OPNsense struct {
 		ProbeLink struct {
-			General    *generalNode `xml:"general"`
-			GroupsJSON string       `xml:"groups_json"`
+			General           *generalNode `xml:"general"`
+			GroupsJSON        string       `xml:"groups_json"`
+			StateHygieneJSON  string       `xml:"state_hygiene_json"`
+			SymmetryAuditJSON string       `xml:"symmetry_audit_json"`
 		} `xml:"ProbeLink"`
 	} `xml:"OPNsense"`
 }
@@ -194,22 +196,39 @@ func parseGatewaysRaw(raw string) []config.GatewayProbe {
 
 // Snapshot contém a configuração completa lida de /conf/config.xml.
 type Snapshot struct {
-	Default config.DefaultEntry
-	Groups  []config.GroupEntry
+	Default       config.DefaultEntry
+	Groups        []config.GroupEntry
+	StateHygiene  config.StateHygieneConfig
+	SymmetryAudit config.SymmetryAuditConfig
 }
 
-// LoadSnapshot lê Default Link + Gateway Groups de /conf/config.xml em uma única leitura.
+// LoadSnapshot lê Default Link + Gateway Groups + StateHygiene + SymmetryAudit de /conf/config.xml.
 func LoadSnapshot(configXMLPath string) Snapshot {
+	snap := Snapshot{
+		StateHygiene:  config.DefaultStateHygieneConfig(),
+		SymmetryAudit: config.DefaultSymmetryAuditConfig(),
+	}
 	data, err := os.ReadFile(configXMLPath)
 	if err != nil {
-		return Snapshot{}
+		return snap
 	}
 	var doc opnsenseConfigXML
 	if err := xml.Unmarshal(data, &doc); err != nil {
-		return Snapshot{}
+		return snap
 	}
 
-	var snap Snapshot
+	if rawSH := strings.TrimSpace(doc.OPNsense.ProbeLink.StateHygieneJSON); rawSH != "" {
+		sh := config.DefaultStateHygieneConfig()
+		if err := json.Unmarshal([]byte(rawSH), &sh); err == nil {
+			snap.StateHygiene = sh
+		}
+	}
+	if rawSym := strings.TrimSpace(doc.OPNsense.ProbeLink.SymmetryAuditJSON); rawSym != "" {
+		sym := config.DefaultSymmetryAuditConfig()
+		if err := json.Unmarshal([]byte(rawSym), &sym); err == nil {
+			snap.SymmetryAudit = sym
+		}
+	}
 
 	// 1. Default Link (<OPNsense><ProbeLink><general>)
 	if g := doc.OPNsense.ProbeLink.General; g != nil && strings.TrimSpace(g.Enabled) == "1" {

@@ -489,4 +489,130 @@ class StatusController extends ApiControllerBase
         $html .= '</div>';
         return array('html' => $html);
     }
+
+    /**
+     * GET getwatchdog - Retorna o último relatório do Watchdog de State Hygiene (Fase 1: leitura)
+     */
+    public function getwatchdogAction()
+    {
+        try {
+            return array(
+                'success' => true,
+                'data' => Status::getWatchdogStatus(),
+            );
+        } catch (\Exception $e) {
+            return array(
+                'success' => false,
+                'error' => $e->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * GET getsymmetry - Retorna o último relatório da Auditoria de Simetria
+     */
+    public function getsymmetryAction()
+    {
+        try {
+            return array(
+                'success' => true,
+                'data' => Status::getSymmetryAudit(),
+            );
+        } catch (\Exception $e) {
+            return array(
+                'success' => false,
+                'error' => $e->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * POST runsymmetryaudit - Dispara a auditoria de simetria sob demanda via configd
+     */
+    public function runsymmetryauditAction()
+    {
+        try {
+            $backend = new Backend();
+            $output = trim($backend->configdRun('probelink audit_symmetry'));
+            return array(
+                'success' => true,
+                'output' => $output,
+                'data' => Status::getSymmetryAudit(),
+            );
+        } catch (\Exception $e) {
+            return array(
+                'success' => false,
+                'error' => $e->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * GET getstatehygiene - Retorna configurações de State Hygiene e Auditoria de Simetria
+     */
+    public function getstatehygieneAction()
+    {
+        try {
+            return array(
+                'success' => true,
+                'data' => Status::loadStateHygieneSettings(),
+            );
+        } catch (\Exception $e) {
+            return array(
+                'success' => false,
+                'error' => $e->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * POST savestatehygiene - Salva configurações de State Hygiene e Auditoria de Simetria no config.xml
+     */
+    public function savestatehygieneAction()
+    {
+        try {
+            $shRaw = $this->request->getPost('state_hygiene', 'string', '{}');
+            $symRaw = $this->request->getPost('symmetry_audit', 'string', '{}');
+            $shRaw = html_entity_decode(urldecode($shRaw), ENT_QUOTES, 'UTF-8');
+            $symRaw = html_entity_decode(urldecode($symRaw), ENT_QUOTES, 'UTF-8');
+
+            $sh = json_decode($shRaw, true);
+            $sym = json_decode($symRaw, true);
+            if (!is_array($sh)) {
+                $sh = array();
+            }
+            if (!is_array($sym)) {
+                $sym = array();
+            }
+            $saved = Status::saveStateHygieneSettings($sh, $sym);
+            return array(
+                'status' => 'ok',
+                'data' => $saved,
+            );
+        } catch (\Throwable $e) {
+            return array(
+                'status' => 'error',
+                'message' => $e->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * GET getkillhistory - Retorna histórico recente de kills de estados do pf
+     */
+    public function getkillhistoryAction()
+    {
+        try {
+            $limit = intval($this->request->getQuery('limit', 'int', 30));
+            return array(
+                'success' => true,
+                'data' => Status::getRecentStateKills($limit),
+            );
+        } catch (\Exception $e) {
+            return array(
+                'success' => false,
+                'error' => $e->getMessage(),
+            );
+        }
+    }
 }

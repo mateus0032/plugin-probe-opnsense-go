@@ -31,10 +31,12 @@ type ConfigUpdater interface {
 	UpdateGatewayGroupTiers(bestGWID, groupName string, ranked []logic.GatewayResult) bool
 }
 
-// HistoryStore mantém EWMA em memória de forma thread-safe.
+// HistoryStore mantém EWMA em memória de forma thread-safe e opcionalmente
+// referencia o HygieneEngine (FSM + PF Killer cirúrgico).
 type HistoryStore struct {
-	mu   sync.Mutex
-	EWMA map[string][2]float64
+	mu      sync.Mutex
+	EWMA    map[string][2]float64
+	Hygiene *HygieneEngine
 }
 
 func NewHistoryStore() *HistoryStore {
@@ -208,6 +210,16 @@ func ProcessDefault(
 
 	state.LastRun = now
 	_ = db.UpdateDefState(state)
+
+	if history != nil && history.Hygiene != nil {
+		for i, res := range results {
+			isActive := state.CurrentGateway == "" || SameGW(res.Probe.GatewayName, state.CurrentGateway)
+			history.Hygiene.ObserveGateway(
+				ctx, "__default__", res.Probe, probes, i == 0, isActive,
+				rawResults[i].Loss, res.Loss, res.Latency, cfg.LossThreshold, cfg.LatThreshold, cfg.FailCount,
+			)
+		}
+	}
 }
 
 // ProcessGroup executa um ciclo de um Gateway Group (grp_*).
@@ -361,6 +373,16 @@ func ProcessGroup(
 			_ = db.UpdateGrpState(state)
 		}
 	}
+
+	if history != nil && history.Hygiene != nil {
+		for i, res := range results {
+			isActive := state.CurrentGateway == "" || SameGW(res.Probe.GatewayName, state.CurrentGateway)
+			history.Hygiene.ObserveGateway(
+				ctx, groupID, res.Probe, probes, i == 0, isActive,
+				rawResults[i].Loss, res.Loss, res.Latency, grp.LossThreshold, grp.LatThreshold, grp.FailCount,
+			)
+		}
+	}
 }
 
 type loopHandle struct {
@@ -426,6 +448,9 @@ func (s *Scheduler) WakeAll() {
 
 func (s *Scheduler) syncWorkers(parentCtx context.Context) {
 	snap := s.Loader.Load()
+	if s.History != nil && s.History.Hygiene != nil {
+		s.History.Hygiene.UpdateConfig(snap.StateHygiene)
+	}
 	seen := make(map[string]bool)
 
 	s.mu.Lock()

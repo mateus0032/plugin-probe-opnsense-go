@@ -78,5 +78,13 @@
       <Required>N</Required>
       <default>[]</default>
     </groups_json>
+    <state_hygiene_json type="TextField">
+      <Required>N</Required>
+      <default>{}</default>
+    </state_hygiene_json>
+    <symmetry_audit_json type="TextField">
+      <Required>N</Required>
+      <default>{}</default>
+    </symmetry_audit_json>
   </items>
 </model>

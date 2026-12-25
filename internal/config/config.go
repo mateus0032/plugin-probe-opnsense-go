@@ -64,6 +64,7 @@ func DefaultSymmetryAuditConfig() SymmetryAuditConfig {
 type ProbeLinkConfig struct {
 	DBPath               string
 	LogPath              string
+	LogMaxSizeBytes      int64
 	ConfigXML            string
 	CmdConfigctl         string
 	PacketCount          int
@@ -81,6 +82,7 @@ func DefaultConfig() ProbeLinkConfig {
 	return ProbeLinkConfig{
 		DBPath:               "/var/db/probelink.sqlite",
 		LogPath:              "/var/log/monitor_link.log",
+		LogMaxSizeBytes:      5 * 1024 * 1024, // 5 MB antes de rotacionar para .old
 		ConfigXML:            "/conf/config.xml",
 		CmdConfigctl:         "/usr/local/sbin/configctl",
 		PacketCount:          5,

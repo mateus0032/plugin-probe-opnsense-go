@@ -439,13 +439,65 @@ class StatusController extends ApiControllerBase
     {
         $log_file = '/var/log/monitor_link.log';
         if (file_exists($log_file)) {
-            $lines = array_slice(file($log_file), -100);
-            $content = implode("", $lines);
+            $content = $this->tailFile($log_file, 100);
             return array('logs' => $content);
         }
 
         $content = 'Log file empty or not found at: ' . $log_file;
         return array('logs' => $content);
+    }
+
+    /**
+     * Lê apenas as últimas $lines linhas de um arquivo usando fseek a partir do fim,
+     * evitando carregar arquivos grandes inteiros na memória RAM.
+     */
+    private function tailFile($path, $lines = 100, $maxBytes = 262144)
+    {
+        $fp = @fopen($path, 'rb');
+        if ($fp === false) {
+            return '';
+        }
+
+        try {
+            if (fseek($fp, 0, SEEK_END) !== 0) {
+                return '';
+            }
+            $fileSize = ftell($fp);
+            if ($fileSize === false || $fileSize <= 0) {
+                return '';
+            }
+
+            $chunkSize = 8192;
+            $pos = $fileSize;
+            $buffer = '';
+            $lineCount = 0;
+            $bytesRead = 0;
+
+            while ($pos > 0 && $lineCount <= $lines && $bytesRead < $maxBytes) {
+                $readSize = min($chunkSize, $pos, $maxBytes - $bytesRead);
+                $pos -= $readSize;
+                if (fseek($fp, $pos, SEEK_SET) !== 0) {
+                    break;
+                }
+                $chunk = fread($fp, $readSize);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $buffer = $chunk . $buffer;
+                $bytesRead += strlen($chunk);
+                $lineCount = substr_count($buffer, "\n");
+            }
+
+            $trimmed = rtrim($buffer, "\r\n");
+            if ($trimmed === '') {
+                return '';
+            }
+            $allLines = explode("\n", $trimmed);
+            $tail = array_slice($allLines, -$lines);
+            return implode("\n", $tail) . "\n";
+        } finally {
+            fclose($fp);
+        }
     }
 
     public function debugStatusAction()

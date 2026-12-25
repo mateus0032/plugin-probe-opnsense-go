@@ -12,7 +12,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -29,17 +28,12 @@ import (
 	"github.com/mateus0032/probelink-opnsense-go/internal/xmlconfig"
 )
 
-func setupLogger(logPath string) (*log.Logger, io.Closer, error) {
-	if dir := filepath.Dir(logPath); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, nil, err
-		}
-	}
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+func setupLogger(logPath string, maxBytes int64) (*log.Logger, io.Closer, error) {
+	w, err := newRotatingFileWriter(logPath, maxBytes)
 	if err != nil {
 		return nil, nil, err
 	}
-	return log.New(f, "", log.LstdFlags), f, nil
+	return log.New(w, "", log.LstdFlags), w, nil
 }
 
 func main() {
@@ -64,7 +58,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	logger, logFile, err := setupLogger(cfg.LogPath)
+	logger, logFile, err := setupLogger(cfg.LogPath, cfg.LogMaxSizeBytes)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FATAL: cannot open log file: %v\n", err)
 		os.Exit(1)
